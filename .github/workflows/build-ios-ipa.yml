@@ -1,0 +1,73 @@
+name: Build iOS Unsigned IPA (LuminaLedger)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build Unsigned .ipa on macOS 15
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Locate iOS Project & Generate .xcodeproj
+        id: locate
+        run: |
+          if [ -f "project.yml" ]; then
+            IOS_DIR="."
+          elif [ -f "ios-app/project.yml" ]; then
+            IOS_DIR="ios-app"
+          else
+            echo "Error: project.yml not found!"
+            exit 1
+          fi
+          echo "dir=$IOS_DIR" >> "$GITHUB_OUTPUT"
+          cd "$IOS_DIR"
+          xcodegen generate
+
+      - name: Compile Release iOS App (Unsigned ARM64)
+        run: |
+          cd "${{ steps.locate.outputs.dir }}"
+          xcodebuild \
+            -project LuminaLedger.xcodeproj \
+            -scheme LuminaLedger \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package Payload into Unsigned .ipa
+        run: |
+          cd "${{ steps.locate.outputs.dir }}"
+          APP_PATH="build/Build/Products/Release-iphoneos/LuminaLedger.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: LuminaLedger.app not found at $APP_PATH"
+            exit 1
+          fi
+          rm -rf Payload LuminaLedger-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry LuminaLedger-unsigned.ipa Payload
+          ls -lh LuminaLedger-unsigned.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaLedger-iOS-unsigned-ipa
+          path: ${{ steps.locate.outputs.dir }}/LuminaLedger-unsigned.ipa
+          retention-days: 30
