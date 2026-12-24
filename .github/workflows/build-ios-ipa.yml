@@ -39,6 +39,7 @@ jobs:
       - name: Compile Release iOS App (Unsigned ARM64)
         run: |
           cd "${{ steps.locate.outputs.dir }}"
+          set -o pipefail
           xcodebuild \
             -project LuminaLedger.xcodeproj \
             -scheme LuminaLedger \
@@ -49,7 +50,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
-            build
+            build 2>&1 | tee xcodebuild.log || {
+              echo "========== XCODEBUILD ERRORS =========="
+              grep -n -E "error:" xcodebuild.log | tail -n 60 || true
+              exit 65
+            }
 
       - name: Package Payload into Unsigned .ipa
         run: |
