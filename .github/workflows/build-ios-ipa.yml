@@ -7,8 +7,8 @@ on:
 
 jobs:
   build-ipa:
-    name: Build Unsigned .ipa on macOS
-    runs-on: macos-latest
+    name: Build Unsigned .ipa on macOS 15
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
