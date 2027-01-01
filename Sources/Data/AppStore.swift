@@ -9,6 +9,16 @@ struct ToastBannerItem: Equatable, Identifiable {
     let durationSec: Double
 }
 
+final class HeynoteNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .badge, .list])
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var isLoggedIn: Bool = false
@@ -42,7 +52,11 @@ final class AppStore: ObservableObject {
     private let prefs = PreferencesManager.shared
     private let db = LocalSQLiteStore.shared
     private let api = CloudflareAPIClient.shared
+    private let notifDelegate = HeynoteNotificationDelegate()
     private var toastTask: Task<Void, Never>? = nil
+    private var pendingAutoSync: Bool = false
+    private var pendingForceFullPull: Bool = false
+    private let currentSyncSchemaVersion: Int = 2
 
     var activeLedger: LedgerBook? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -57,6 +71,7 @@ final class AppStore: ObservableObject {
     }
 
     init() {
+        UNUserNotificationCenter.current().delegate = notifDelegate
         themeStyle = AppThemeStyle.from(prefs.themeStyleRaw)
         hideAmounts = prefs.hideAmounts
         hapticEnabled = prefs.hapticEnabled
@@ -210,19 +225,28 @@ final class AppStore: ObservableObject {
 
     func syncNow(forceFullPull: Bool = false, silent: Bool = true) async {
         let token = prefs.authToken
-        guard isLoggedIn, !token.isEmpty, !isSyncing else { return }
+        guard isLoggedIn, !token.isEmpty else { return }
+        if isSyncing {
+            pendingAutoSync = true
+            if forceFullPull { pendingForceFullPull = true }
+            return
+        }
         isSyncing = true
-        defer { isSyncing = false }
 
         do {
             let lastSync = prefs.getLastSyncAtMs()
-            let sinceForPull: Int64 = forceFullPull ? 0 : lastSync
-            let localChanges = db.getChangesSince(lastSync)
+            let needsSchemaFullPull = prefs.syncSchemaVersion < currentSyncSchemaVersion
+            let effectiveFullPull = forceFullPull || needsSchemaFullPull
+            let sinceForPull: Int64 = effectiveFullPull ? 0 : lastSync
+            // 5-second safety overlap prevents clock-skew from skipping newly saved local changes
+            let localSince: Int64 = lastSync > 5_000 ? lastSync - 5_000 : 0
+            let localChanges = db.getChangesSince(localSince)
             let prevLedgerIds = Set(ledgers.map { $0.id })
 
             let res = try await api.sync(token: token, lastSyncAt: sinceForPull, changes: localChanges)
             guard res.ok else {
                 if !silent { showToast(res.error ?? "同步失败", isError: true, durationSec: 1.6) }
+                isSyncing = false
                 return
             }
 
@@ -252,11 +276,22 @@ final class AppStore: ObservableObject {
             } else {
                 prefs.setLastSyncAtMs(res.serverTime ?? Date.nowMs)
             }
+            if needsSchemaFullPull {
+                prefs.syncSchemaVersion = currentSyncSchemaVersion
+            }
 
             reloadSnapshot()
             if !silent { showToast("已同步云端最新数据") }
         } catch {
             if !silent { showToast(error.localizedDescription, isError: true, durationSec: 1.8) }
+        }
+
+        isSyncing = false
+        if pendingAutoSync {
+            let nextFull = pendingForceFullPull
+            pendingAutoSync = false
+            pendingForceFullPull = false
+            await syncNow(forceFullPull: nextFull, silent: true)
         }
     }
 
@@ -831,9 +866,10 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !asset.id.isEmpty
         let prev = isEdit ? snapshot.ownedAssets.first(where: { $0.id == asset.id }) : nil
+        let targetLedgerId = prev?.ledgerId.nilIfBlank ?? asset.ledgerId.nilIfBlank ?? activeLedgerId
         let row = OwnedAsset(
             id: isEdit ? asset.id : LuminaFormat.genId("ast"),
-            ledgerId: activeLedgerId,
+            ledgerId: targetLedgerId,
             ownerTag: asset.ownerTag,
             name: asset.name.trimmingCharacters(in: .whitespaces),
             category: asset.category,
@@ -900,9 +936,10 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !plan.id.isEmpty
         let prev = isEdit ? snapshot.savingsPlans.first(where: { $0.id == plan.id }) : nil
+        let targetLedgerId = prev?.ledgerId.nilIfBlank ?? plan.ledgerId.nilIfBlank ?? activeLedgerId
         let row = SavingsPlan(
             id: isEdit ? plan.id : LuminaFormat.genId("svp"),
-            ledgerId: activeLedgerId,
+            ledgerId: targetLedgerId,
             name: plan.name.trimmingCharacters(in: .whitespaces),
             targetCents: plan.targetCents,
             defaultLocation: plan.defaultLocation,
@@ -946,10 +983,12 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !rec.id.isEmpty
         let prev = isEdit ? snapshot.savingsRecords.first(where: { $0.id == rec.id }) : nil
+        let planLedgerId = snapshot.savingsPlans.first(where: { $0.id == rec.planId })?.ledgerId.nilIfBlank
+        let targetLedgerId = prev?.ledgerId.nilIfBlank ?? planLedgerId ?? activeLedgerId
         let row = SavingsRecord(
             id: isEdit ? rec.id : LuminaFormat.genId("svr"),
             planId: rec.planId,
-            ledgerId: activeLedgerId,
+            ledgerId: targetLedgerId,
             type: rec.type,
             amountCents: rec.amountCents,
             locationName: rec.locationName,
@@ -1450,14 +1489,20 @@ final class AppStore: ObservableObject {
         center.removePendingNotificationRequests(withIdentifiers: ["daily_ledger_reminder"])
         if cfg.enabled {
             center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                guard granted else { return }
+                if !granted {
+                    Task { @MainActor [weak self] in
+                        self?.showToast("通知权限未开启，请在系统设置中允许 Heynote 通知", isError: true, durationSec: 2.2)
+                    }
+                    return
+                }
                 let content = UNMutableNotificationContent()
-                content.title = "随手记提醒"
+                content.title = "Heynote 提醒"
                 content.body = cfg.message
                 content.sound = .default
                 var dateComp = DateComponents()
                 dateComp.hour = cfg.hour
                 dateComp.minute = cfg.minute
+                dateComp.second = 0
                 let trigger = UNCalendarNotificationTrigger(dateMatching: dateComp, repeats: true)
                 let req = UNNotificationRequest(identifier: "daily_ledger_reminder", content: content, trigger: trigger)
                 center.add(req)
@@ -1469,10 +1514,15 @@ final class AppStore: ObservableObject {
     func sendTestNotification() {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { return }
+            if !granted {
+                Task { @MainActor [weak self] in
+                    self?.showToast("通知权限未开启，请在系统设置中允许 Heynote 通知", isError: true, durationSec: 2.2)
+                }
+                return
+            }
             let content = UNMutableNotificationContent()
-            content.title = "随手记测试通知"
-            content.body = "通知权限正常，到点将准时提醒您记账与纪念日。"
+            content.title = "Heynote 测试通知"
+            content.body = "通知权限正常，到点将准时提醒您记账、纪念日与自定义日程。"
             content.sound = .default
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
             center.add(UNNotificationRequest(identifier: "test_notif_\(UUID().uuidString)", content: content, trigger: trigger))
@@ -1545,7 +1595,8 @@ final class AppStore: ObservableObject {
         content.title = title
         content.body = body
         content.sound = .default
-        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date(ms: atMs))
+        var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date(ms: atMs))
+        comps.second = 0
         let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }

@@ -178,10 +178,11 @@ final class LocalSQLiteStore {
         let transactions: [LedgerTransaction] = lid == nil ? [] : queryUnsafe(table: .transactions, scopeId: lid, includeDeleted: false)
         let budgets: [Budget] = lid == nil ? [] : queryUnsafe(table: .budgets, scopeId: lid, includeDeleted: false)
         let recurring: [RecurringBill] = lid == nil ? [] : queryUnsafe(table: .recurringBills, scopeId: lid, includeDeleted: false)
-        let assets: [OwnedAsset] = lid == nil ? [] : queryUnsafe(table: .ownedAssets, scopeId: lid, includeDeleted: false)
-        let plans: [SavingsPlan] = lid == nil ? [] : queryUnsafe(table: .savingsPlans, scopeId: lid, includeDeleted: false)
-        let records: [SavingsRecord] = lid == nil ? [] : queryUnsafe(table: .savingsRecords, scopeId: lid, includeDeleted: false)
 
+        // 应用中心全部独立于账本切换（我的资产、存钱计划、纪念日、备忘录、会员保质期、时间线、好物清单）
+        let assets: [OwnedAsset] = queryUnsafe(table: .ownedAssets, scopeId: nil, includeDeleted: false)
+        let plans: [SavingsPlan] = queryUnsafe(table: .savingsPlans, scopeId: nil, includeDeleted: false)
+        let records: [SavingsRecord] = queryUnsafe(table: .savingsRecords, scopeId: nil, includeDeleted: false)
         let anns: [AnniversaryItem] = queryUnsafe(table: .anniversaries, scopeId: nil, includeDeleted: false)
         let memos: [MemoItem] = queryUnsafe(table: .memos, scopeId: nil, includeDeleted: false)
         let expiries: [ExpiryItem] = queryUnsafe(table: .expiryItems, scopeId: nil, includeDeleted: false)

@@ -22,7 +22,7 @@ struct AuthView: View {
                         .shadow(color: p.primary.opacity(0.22), radius: 14, y: 8)
 
                     VStack(spacing: 5) {
-                        Text("随手记")
+                        Text("Heynote")
                             .font(.system(size: 26, weight: .bold))
                             .foregroundColor(p.textPrimary)
                         Text("随手一记，记录生活")

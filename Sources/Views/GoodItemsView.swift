@@ -178,6 +178,12 @@ struct GoodItemsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 40)
             }
+            .refreshable {
+                await store.syncNow(forceFullPull: false, silent: false)
+            }
+        }
+        .onAppear {
+            Task { await store.syncNow(forceFullPull: false, silent: true) }
         }
         .navigationTitle("好物清单")
         .navigationBarTitleDisplayMode(.inline)

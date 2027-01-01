@@ -15,6 +15,7 @@ final class PreferencesManager {
         static let savedAccounts = "lumina_ios_saved_accounts"
         static let activeLedgerId = "lumina_ios_active_ledger_id"
         static let lastSyncAt = "lumina_ios_last_sync_at"
+        static let syncSchemaVersion = "lumina_ios_sync_schema_version"
         static let themeStyle = "lumina_ios_theme_style"
         static let hideAmounts = "lumina_ios_hide_amounts"
         static let hapticEnabled = "lumina_ios_haptic_enabled"
@@ -88,6 +89,11 @@ final class PreferencesManager {
 
     func setLastSyncAtMs(_ value: Int64) {
         defaults.set(NSNumber(value: value), forKey: Keys.lastSyncAt)
+    }
+
+    var syncSchemaVersion: Int {
+        get { defaults.integer(forKey: Keys.syncSchemaVersion) }
+        set { defaults.set(newValue, forKey: Keys.syncSchemaVersion) }
     }
 
     var themeStyleRaw: String {

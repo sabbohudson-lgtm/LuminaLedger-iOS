@@ -76,7 +76,7 @@ struct MineView: View {
                             profileAvatar(store.currentUser?.avatarUrl, size: 60)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 4) {
-                                    Text(store.currentUser?.displayName ?? "随手记用户")
+                                    Text(store.currentUser?.displayName ?? "Heynote 用户")
                                         .font(.system(size: 20, weight: .bold)).foregroundColor(p.textPrimary).lineLimit(1)
                                     Image(systemName: "chevron.right").font(.system(size: 13)).foregroundColor(p.textMuted)
                                 }
@@ -222,7 +222,7 @@ struct MineView: View {
         }
         .fullScreenCover(isPresented: $showCategories) { CategoryManagerView() }
         .fullScreenCover(isPresented: $showLedgers) { LedgersAndFriendsView(initialTab: ledgersInitialTab) }
-        .alert("随手记", isPresented: $showAboutAlert) {
+        .alert("Heynote", isPresented: $showAboutAlert) {
             Button("好的", role: .cancel) {}
         } message: {
             Text("随手一记，记录生活")

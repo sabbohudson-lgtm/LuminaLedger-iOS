@@ -152,7 +152,7 @@ private struct RootContainerView: View {
                             .frame(width: 108, height: 108)
                             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                             .shadow(color: p.primary.opacity(0.24), radius: 18, y: 10)
-                        Text("随手记").font(.system(size: 26, weight: .bold)).foregroundColor(p.textPrimary)
+                        Text("Heynote").font(.system(size: 26, weight: .bold)).foregroundColor(p.textPrimary)
                         Text("随手一记，记录生活").font(.system(size: 13.5)).foregroundColor(p.textMuted)
                     }
                 }
