@@ -1492,42 +1492,50 @@ final class AppStore: ObservableObject {
             memos.contains { ($0.reminderAt ?? 0) > nowMs } ||
             customs.contains { $0.enabled && $0.triggerAtMillis > nowMs }
 
-        let scheduleAll: () -> Void = {
-            for ann in anns {
-                let reqId = "ann_\(ann.id)"
-                center.removePendingNotificationRequests(withIdentifiers: [reqId])
-                if let rem = ann.reminderAt, rem > nowMs {
-                    Self.scheduleOneShotNotification(id: reqId, title: "纪念日提醒 · \(ann.title)", body: ann.note.isEmpty ? "重要日子即将到来" : ann.note, atMs: rem)
-                }
-            }
-            for memo in memos {
-                let reqId = "memo_\(memo.id)"
-                center.removePendingNotificationRequests(withIdentifiers: [reqId])
-                if let rem = memo.reminderAt, rem > nowMs {
-                    Self.scheduleOneShotNotification(id: reqId, title: "备忘录提醒 · \(memo.title.isEmpty ? memo.tag : memo.title)", body: memo.content.isEmpty ? "记得查看这条备忘录" : memo.content, atMs: rem)
-                }
-            }
-            for crm in customs {
-                let reqId = "custom_\(crm.id)"
-                center.removePendingNotificationRequests(withIdentifiers: [reqId])
-                if crm.enabled && crm.triggerAtMillis > nowMs {
-                    Self.scheduleOneShotNotification(id: reqId, title: "提醒 · \(crm.title)", body: crm.note.isEmpty ? "您设置的自定义日期提醒到点了" : crm.note, atMs: crm.triggerAtMillis)
-                }
-            }
-        }
-
         if hasAnyFuture {
             center.getNotificationSettings { settings in
                 if settings.authorizationStatus == .notDetermined {
                     center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                        if granted { scheduleAll() }
+                        if granted {
+                            Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
+                        }
                     }
                 } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
-                    scheduleAll()
+                    Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
                 }
             }
         } else {
-            scheduleAll()
+            Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
+        }
+    }
+
+    nonisolated private static func scheduleAllReminders(
+        anns: [AnniversaryItem],
+        memos: [MemoItem],
+        customs: [CustomDateReminder],
+        nowMs: Int64
+    ) {
+        let center = UNUserNotificationCenter.current()
+        for ann in anns {
+            let reqId = "ann_\(ann.id)"
+            center.removePendingNotificationRequests(withIdentifiers: [reqId])
+            if let rem = ann.reminderAt, rem > nowMs {
+                scheduleOneShotNotification(id: reqId, title: "纪念日提醒 · \(ann.title)", body: ann.note.isEmpty ? "重要日子即将到来" : ann.note, atMs: rem)
+            }
+        }
+        for memo in memos {
+            let reqId = "memo_\(memo.id)"
+            center.removePendingNotificationRequests(withIdentifiers: [reqId])
+            if let rem = memo.reminderAt, rem > nowMs {
+                scheduleOneShotNotification(id: reqId, title: "备忘录提醒 · \(memo.title.isEmpty ? memo.tag : memo.title)", body: memo.content.isEmpty ? "记得查看这条备忘录" : memo.content, atMs: rem)
+            }
+        }
+        for crm in customs {
+            let reqId = "custom_\(crm.id)"
+            center.removePendingNotificationRequests(withIdentifiers: [reqId])
+            if crm.enabled && crm.triggerAtMillis > nowMs {
+                scheduleOneShotNotification(id: reqId, title: "提醒 · \(crm.title)", body: crm.note.isEmpty ? "您设置的自定义日期提醒到点了" : crm.note, atMs: crm.triggerAtMillis)
+            }
         }
     }
 

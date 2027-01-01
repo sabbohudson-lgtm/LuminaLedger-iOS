@@ -32,15 +32,15 @@ struct MineView: View {
 
     private func monthTotals(_ ym: String) -> (exp: Int64, inc: Int64, bal: Int64) {
         let txs = store.snapshot.transactions.filter { !$0.excluded && LuminaFormat.ym(fromMs: $0.occurredAt) == ym }
-        let exp = txs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
-        let inc = txs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        let exp = txs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let inc = txs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
         return (exp, inc, inc - exp)
     }
 
     private var allTimeTotals: (exp: Int64, inc: Int64, bal: Int64) {
         let txs = store.snapshot.transactions.filter { !$0.excluded }
-        let exp = txs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
-        let inc = txs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        let exp = txs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let inc = txs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
         return (exp, inc, inc - exp)
     }
 

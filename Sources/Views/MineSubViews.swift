@@ -29,7 +29,7 @@ struct BillStatisticsView: View {
     }
 
     private var focusedTotal: Int64 {
-        focusedTxs.reduce(0) { $0 + $1.amountCents + (focusType == .expense ? $1.feeCents : 0) }
+        focusedTxs.reduce(Int64(0)) { $0 + $1.amountCents + (focusType == .expense ? $1.feeCents : 0) }
     }
 
     private var rankings: [(name: String, iconKey: String, color: Color, cents: Int64, count: Int, pct: Double)] {

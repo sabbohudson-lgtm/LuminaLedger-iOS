@@ -52,11 +52,11 @@ struct HomeView: View {
     }
 
     private var monthExpense: Int64 {
-        statTxs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
+        statTxs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
     }
 
     private var monthIncome: Int64 {
-        statTxs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        statTxs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
     }
 
     private var trendPoints: [TrendDataPoint] {
@@ -69,9 +69,9 @@ struct HomeView: View {
                 let list = grouped[ym] ?? []
                 switch chartTab {
                 case .expense:
-                    return Double(list.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }) / 100.0
+                    return Double(list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }) / 100.0
                 case .income:
-                    return Double(list.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }) / 100.0
+                    return Double(list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }) / 100.0
                 case .balance:
                     let inc = list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
                     let exp = list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
@@ -148,8 +148,8 @@ struct HomeView: View {
         }
         return order.map { dk in
             let dayAll = statTxs.filter { LuminaFormat.ymd(fromMs: $0.occurredAt) == dk }
-            let exp = dayAll.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
-            let inc = dayAll.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+            let exp = dayAll.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+            let inc = dayAll.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
             var parts: [String] = []
             if exp > 0 { parts.append("支 \(LuminaFormat.yuanCompact(exp, hidden: store.hideAmounts))") }
             if inc > 0 { parts.append("收 \(LuminaFormat.yuanCompact(inc, hidden: store.hideAmounts))") }

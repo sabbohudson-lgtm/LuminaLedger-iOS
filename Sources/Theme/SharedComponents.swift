@@ -116,7 +116,7 @@ struct LuminousDonutChart: View {
     var primaryColor: Color
 
     var body: some View {
-        let total = max(segments.reduce(0) { $0 + $1.value }, 0.0001)
+        let total = max(segments.reduce(0.0) { $0 + $1.value }, 0.0001)
         ZStack {
             Canvas { ctx, canvasSize in
                 let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
@@ -127,7 +127,7 @@ struct LuminousDonutChart: View {
                 track.addArc(center: center, radius: radius, startAngle: .degrees(0), endAngle: .degrees(360), clockwise: false)
                 ctx.stroke(track, with: .color(primaryColor.opacity(0.10)), lineWidth: lineWidth)
 
-                if segments.isEmpty || segments.reduce(0, { $0 + $1.value }) <= 0 {
+                if segments.isEmpty || segments.reduce(0.0, { $0 + $1.value }) <= 0 {
                     return
                 }
 

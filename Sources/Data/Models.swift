@@ -793,7 +793,7 @@ struct OwnedAsset: Codable, Equatable, Identifiable {
     }
 
     var totalValueCents: Int64 {
-        priceCents + extras.reduce(0) { $0 + $1.amountCents }
+        priceCents + extras.reduce(Int64(0)) { $0 + $1.amountCents }
     }
 
     var daysOwned: Int {

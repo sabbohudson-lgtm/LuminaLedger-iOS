@@ -27,7 +27,7 @@ struct PlanningView: View {
     }
 
     private var monthExpense: Int64 {
-        monthTxs.filter { !$0.excluded && $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
+        monthTxs.filter { !$0.excluded && $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
     }
 
     private var monthBudgets: [Budget] {
@@ -200,7 +200,7 @@ struct PlanningView: View {
                     } else {
                         ForEach(categoryBudgets) { b in
                             let cat = b.categoryId.flatMap { catMap[$0] }
-                            let spent = monthTxs.filter { !$0.excluded && $0.txType == .expense && $0.categoryId == b.categoryId }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
+                            let spent = monthTxs.filter { !$0.excluded && $0.txType == .expense && $0.categoryId == b.categoryId }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
                             let pct = b.limitCents > 0 ? min(1.0, Double(spent) / Double(b.limitCents)) : 0
                             let color = cat.map { Color(hex: $0.colorHex) } ?? p.primary
                             VStack(spacing: 6) {
@@ -381,8 +381,8 @@ struct PlanningView: View {
     private var rangeFilterContent: some View {
         let p = store.themeStyle.palette
         let statRange = rangeFilteredTxs.filter { !$0.excluded }
-        let exp = statRange.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
-        let inc = statRange.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        let exp = statRange.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let inc = statRange.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
         return VStack(spacing: 12) {
             LuminaCard(cornerRadius: 20, padding: 16) {
                 VStack(spacing: 10) {
