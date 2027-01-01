@@ -557,6 +557,44 @@ struct Budget: Codable, Equatable, Identifiable {
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
     }
+
+    init(
+        id: String,
+        ledgerId: String,
+        yearMonth: String,
+        categoryId: String? = nil,
+        limitCents: Int64,
+        alertThreshold: Double = 0.8,
+        createdBy: String? = nil,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.yearMonth = yearMonth
+        self.categoryId = categoryId
+        self.limitCents = limitCents
+        self.alertThreshold = alertThreshold
+        self.createdBy = createdBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.ledgerId = (try? c.decode(String.self, forKey: .ledgerId)) ?? ""
+        self.yearMonth = (try? c.decode(String.self, forKey: .yearMonth)) ?? LuminaFormat.currentYm()
+        self.categoryId = try? c.decodeIfPresent(String.self, forKey: .categoryId)
+        self.limitCents = (try? c.decode(Int64.self, forKey: .limitCents)) ?? 0
+        self.alertThreshold = (try? c.decode(Double.self, forKey: .alertThreshold)) ?? 0.8
+        self.createdBy = try? c.decodeIfPresent(String.self, forKey: .createdBy)
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
 }
 
 struct RecurringBill: Codable, Equatable, Identifiable {
@@ -1239,6 +1277,25 @@ struct CustomDateReminder: Codable, Equatable, Identifiable {
 
 // MARK: - Sync & Snapshot Containers
 
+private struct LossyDecodableList<Element: Decodable>: Decodable {
+    var elements: [Element]
+
+    private struct Dummy: Decodable {}
+
+    init(from decoder: Decoder) throws {
+        var list: [Element] = []
+        var container = try decoder.unkeyedContainer()
+        while !container.isAtEnd {
+            if let item = try? container.decode(Element.self) {
+                list.append(item)
+            } else {
+                _ = try? container.decode(Dummy.self)
+            }
+        }
+        self.elements = list
+    }
+}
+
 struct SyncPayload: Codable {
     var accounts: [Account] = []
     var categories: [Category] = []
@@ -1289,20 +1346,20 @@ struct SyncPayload: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        accounts = (try? c.decode([Account].self, forKey: .accounts)) ?? []
-        categories = (try? c.decode([Category].self, forKey: .categories)) ?? []
-        transactions = (try? c.decode([LedgerTransaction].self, forKey: .transactions)) ?? []
-        budgets = (try? c.decode([Budget].self, forKey: .budgets)) ?? []
-        recurringBills = (try? c.decode([RecurringBill].self, forKey: .recurringBills)) ?? []
-        ownedAssets = (try? c.decode([OwnedAsset].self, forKey: .ownedAssets)) ?? []
-        anniversaries = (try? c.decode([AnniversaryItem].self, forKey: .anniversaries)) ?? []
-        memos = (try? c.decode([MemoItem].self, forKey: .memos)) ?? []
-        savingsPlans = (try? c.decode([SavingsPlan].self, forKey: .savingsPlans)) ?? []
-        savingsRecords = (try? c.decode([SavingsRecord].self, forKey: .savingsRecords)) ?? []
-        expiryItems = (try? c.decode([ExpiryItem].self, forKey: .expiryItems)) ?? []
-        timelineEvents = (try? c.decode([TimelineEvent].self, forKey: .timelineEvents)) ?? []
-        todoTasks = (try? c.decode([TodoTask].self, forKey: .todoTasks)) ?? []
-        goodItems = (try? c.decode([GoodItem].self, forKey: .goodItems)) ?? []
+        accounts = (try? c.decode(LossyDecodableList<Account>.self, forKey: .accounts))?.elements ?? []
+        categories = (try? c.decode(LossyDecodableList<Category>.self, forKey: .categories))?.elements ?? []
+        transactions = (try? c.decode(LossyDecodableList<LedgerTransaction>.self, forKey: .transactions))?.elements ?? []
+        budgets = (try? c.decode(LossyDecodableList<Budget>.self, forKey: .budgets))?.elements ?? []
+        recurringBills = (try? c.decode(LossyDecodableList<RecurringBill>.self, forKey: .recurringBills))?.elements ?? []
+        ownedAssets = (try? c.decode(LossyDecodableList<OwnedAsset>.self, forKey: .ownedAssets))?.elements ?? []
+        anniversaries = (try? c.decode(LossyDecodableList<AnniversaryItem>.self, forKey: .anniversaries))?.elements ?? []
+        memos = (try? c.decode(LossyDecodableList<MemoItem>.self, forKey: .memos))?.elements ?? []
+        savingsPlans = (try? c.decode(LossyDecodableList<SavingsPlan>.self, forKey: .savingsPlans))?.elements ?? []
+        savingsRecords = (try? c.decode(LossyDecodableList<SavingsRecord>.self, forKey: .savingsRecords))?.elements ?? []
+        expiryItems = (try? c.decode(LossyDecodableList<ExpiryItem>.self, forKey: .expiryItems))?.elements ?? []
+        timelineEvents = (try? c.decode(LossyDecodableList<TimelineEvent>.self, forKey: .timelineEvents))?.elements ?? []
+        todoTasks = (try? c.decode(LossyDecodableList<TodoTask>.self, forKey: .todoTasks))?.elements ?? []
+        goodItems = (try? c.decode(LossyDecodableList<GoodItem>.self, forKey: .goodItems))?.elements ?? []
     }
 }
 

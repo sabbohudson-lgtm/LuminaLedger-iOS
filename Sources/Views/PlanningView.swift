@@ -108,6 +108,12 @@ struct PlanningView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 108)
             }
+            .refreshable {
+                await store.syncNow(forceFullPull: true, silent: false)
+            }
+        }
+        .onAppear {
+            Task { await store.syncNow(forceFullPull: false, silent: true) }
         }
         .sheet(isPresented: $showRangeSheet) { rangePickerSheet }
         .sheet(isPresented: $showBudgetEditor) { budgetEditorSheet }

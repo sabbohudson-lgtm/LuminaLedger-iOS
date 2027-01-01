@@ -190,11 +190,15 @@ final class LocalSQLiteStore {
         let todos: [TodoTask] = queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: false)
         let goods: [GoodItem] = queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: false)
 
+        let sortedBudgets = budgets.sorted { $0.updatedAt > $1.updatedAt }
+        var seenBudgetKeys = Set<String>()
+        let dedupBudgets = sortedBudgets.filter { seenBudgetKeys.insert("\($0.ledgerId)|\($0.yearMonth)|\($0.categoryId ?? "")").inserted }
+
         return LedgerSnapshot(
             accounts: accounts.sorted { $0.sortOrder < $1.sortOrder },
             categories: categories.sortedWithOtherLast(),
             transactions: transactions.sorted { $0.occurredAt > $1.occurredAt },
-            budgets: budgets,
+            budgets: dedupBudgets,
             recurringBills: recurring.sorted { $0.nextRunAt < $1.nextRunAt },
             ownedAssets: assets.sorted { $0.createdAt > $1.createdAt },
             anniversaries: anns.sorted { ($0.isPinned, $0.updatedAt) > ($1.isPinned, $1.updatedAt) },

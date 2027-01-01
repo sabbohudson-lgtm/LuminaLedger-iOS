@@ -56,7 +56,7 @@ final class AppStore: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var pendingAutoSync: Bool = false
     private var pendingForceFullPull: Bool = false
-    private let currentSyncSchemaVersion: Int = 2
+    private let currentSyncSchemaVersion: Int = 3
 
     var activeLedger: LedgerBook? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -238,8 +238,8 @@ final class AppStore: ObservableObject {
             let needsSchemaFullPull = prefs.syncSchemaVersion < currentSyncSchemaVersion
             let effectiveFullPull = forceFullPull || needsSchemaFullPull
             let sinceForPull: Int64 = effectiveFullPull ? 0 : lastSync
-            // 5-second safety overlap prevents clock-skew from skipping newly saved local changes
-            let localSince: Int64 = lastSync > 5_000 ? lastSync - 5_000 : 0
+            // 60-second safety overlap prevents minor device clock skew from skipping freshly saved local changes
+            let localSince: Int64 = lastSync > 60_000 ? lastSync - 60_000 : 0
             let localChanges = db.getChangesSince(localSince)
             let prevLedgerIds = Set(ledgers.map { $0.id })
 

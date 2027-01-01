@@ -396,7 +396,7 @@ struct HomeView: View {
                 .padding(.bottom, 108)
             }
             .refreshable {
-                await store.syncNow(forceFullPull: false, silent: false)
+                await store.syncNow(forceFullPull: true, silent: false)
             }
         }
         .sheet(isPresented: $showLedgerPicker) { ledgerPickerSheet }
