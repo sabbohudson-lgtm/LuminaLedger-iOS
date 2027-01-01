@@ -18,6 +18,15 @@ struct QuickAddTransactionView: View {
     @State private var selectedAccountId: String = ""
     @State private var selectedTargetAccountId: String = ""
     @State private var showDatePicker = false
+    @State private var isReimbursable = false
+    @State private var excludeFromStats = false
+
+    // Installment state (only for new non-transfer transactions)
+    @State private var showInstallmentSheet = false
+    @State private var installmentPeriods: Int = 1 // 1 = no installment, >=2 = installment
+    @State private var installmentRepayDay: Int = Calendar.current.component(.day, from: Date())
+    @State private var installmentShortAdvance: Int = 0
+    @State private var installmentStartDate: Date = Date()
 
     private var enabledCategories: [Category] {
         let kind = txType == .income ? "INCOME" : "EXPENSE"
@@ -69,14 +78,45 @@ struct QuickAddTransactionView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
                         // Big Amount Display
-                        HStack {
-                            Text(expr.isEmpty ? "0.00" : expr)
-                                .font(.system(size: 13).monospacedDigit())
-                                .foregroundColor(p.textMuted)
-                            Spacer()
-                            Text(LuminaFormat.yuan(evaluatedCents))
-                                .font(.system(size: 32, weight: .bold).monospacedDigit())
-                                .foregroundColor(txType == .income ? p.income : (txType == .transfer ? p.transfer : p.expense))
+                        VStack(spacing: 4) {
+                            HStack {
+                                Text(expr.isEmpty ? "0.00" : expr)
+                                    .font(.system(size: 13).monospacedDigit())
+                                    .foregroundColor(p.textMuted)
+                                Spacer()
+                                Text(LuminaFormat.yuan(evaluatedCents))
+                                    .font(.system(size: 32, weight: .bold).monospacedDigit())
+                                    .foregroundColor(excludeFromStats ? p.textMuted : (txType == .income ? p.income : (txType == .transfer ? p.transfer : p.expense)))
+                            }
+                            if excludeFromStats || installmentPeriods > 1 || isReimbursable {
+                                HStack(spacing: 6) {
+                                    if excludeFromStats {
+                                        Text("不入账 · 不计入收支统计与账户余额")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(p.textSecondary)
+                                            .padding(.horizontal, 8).padding(.vertical, 2)
+                                            .background(p.surface)
+                                            .clipShape(Capsule())
+                                    }
+                                    if installmentPeriods > 1 && editingTx == nil && txType != .transfer {
+                                        Text("分期 \(installmentPeriods)期 · 每月\(installmentRepayDay)日")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(p.primary)
+                                            .padding(.horizontal, 8).padding(.vertical, 2)
+                                            .background(p.primarySoft)
+                                            .clipShape(Capsule())
+                                    }
+                                    if isReimbursable && txType != .transfer {
+                                        Text("待报销")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(Color(hex: "#D97706"))
+                                            .padding(.horizontal, 8).padding(.vertical, 2)
+                                            .background(Color(hex: "#FEF3C7"))
+                                            .clipShape(Capsule())
+                                    }
+                                    Spacer()
+                                }
+                            }
                         }
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .background(p.surfaceElevated)
@@ -169,26 +209,66 @@ struct QuickAddTransactionView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
-                        // Quick Date Chips + Note
-                        HStack(spacing: 8) {
-                            let cal = Calendar.current
-                            let today = Date()
-                            let yest = cal.date(byAdding: .day, value: -1, to: today) ?? today
-                            let before = cal.date(byAdding: .day, value: -2, to: today) ?? today
-                            quickDateChip("今天", date: today)
-                            quickDateChip("昨天", date: yest)
-                            quickDateChip("前天", date: before)
-                            Spacer()
-                            Button { showDatePicker.toggle() } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "calendar").font(.system(size: 12))
-                                    Text(LuminaFormat.ymd(from: selectedDate).replacingOccurrences(of: "-", with: "."))
-                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        // Quick Date Chips + 不入账 + 分期 + 日历
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                let cal = Calendar.current
+                                let today = Date()
+                                let yest = cal.date(byAdding: .day, value: -1, to: today) ?? today
+                                let before = cal.date(byAdding: .day, value: -2, to: today) ?? today
+                                quickDateChip("今天", date: today)
+                                quickDateChip("昨天", date: yest)
+                                quickDateChip("前天", date: before)
+
+                                // 不入账（位于「前天」与「分期」之间）
+                                Button {
+                                    HapticManager.keyTap(enabled: store.hapticEnabled)
+                                    excludeFromStats.toggle()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        if excludeFromStats {
+                                            Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
+                                        }
+                                        Text("不入账")
+                                            .font(.system(size: 12, weight: excludeFromStats ? .bold : .medium))
+                                    }
+                                    .foregroundColor(excludeFromStats ? .white : p.textSecondary)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(excludeFromStats ? Color(hex: "#64748B") : p.surfaceElevated)
+                                    .clipShape(Capsule())
                                 }
-                                .foregroundColor(p.primary)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(p.primarySoft)
-                                .clipShape(Capsule())
+
+                                // 分期（位于「不入账」与「日历」之间，新建非转账时显示）
+                                if editingTx == nil && txType != .transfer {
+                                    let instOn = installmentPeriods > 1
+                                    Button {
+                                        HapticManager.keyTap(enabled: store.hapticEnabled)
+                                        showInstallmentSheet = true
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "calendar.badge.clock").font(.system(size: 10.5))
+                                            Text(instOn ? "分期 \(installmentPeriods)期" : "分期")
+                                                .font(.system(size: 12, weight: instOn ? .bold : .medium))
+                                        }
+                                        .foregroundColor(instOn ? .white : p.textSecondary)
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(instOn ? p.primary : p.surfaceElevated)
+                                        .clipShape(Capsule())
+                                    }
+                                }
+
+                                // 日历
+                                Button { showDatePicker.toggle() } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "calendar").font(.system(size: 11.5))
+                                        Text(LuminaFormat.ymd(from: selectedDate).replacingOccurrences(of: "-", with: "."))
+                                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    }
+                                    .foregroundColor(p.primary)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(p.primarySoft)
+                                    .clipShape(Capsule())
+                                }
                             }
                         }
 
@@ -197,13 +277,44 @@ struct QuickAddTransactionView: View {
                                 .datePickerStyle(.graphical)
                         }
 
-                        TextField(
-                            preferMilkTeaCategory ? "填写奶茶店与饮品名（如 霸王茶姬·伯牙绝弦）" : "写点备注（如餐厅名、奶茶店饮品名、用途...）",
-                            text: $note
-                        )
-                        .padding(.horizontal, 12).frame(height: 42)
-                        .background(p.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        // 缩短备注框 + 右侧「报销」高亮按钮
+                        HStack(spacing: 8) {
+                            TextField(
+                                preferMilkTeaCategory ? "填写奶茶店与饮品名（如 霸王茶姬·伯牙绝弦）" : "写点备注（如餐厅名、奶茶店、用途...）",
+                                text: $note
+                            )
+                            .padding(.horizontal, 12).frame(height: 42)
+                            .background(p.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            if txType != .transfer {
+                                Button {
+                                    HapticManager.keyTap(enabled: store.hapticEnabled)
+                                    isReimbursable.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isReimbursable ? "checkmark.seal.fill" : "doc.text")
+                                            .font(.system(size: 13, weight: .semibold))
+                                        Text("报销")
+                                            .font(.system(size: 13.5, weight: .bold))
+                                    }
+                                    .foregroundColor(isReimbursable ? .white : Color(hex: "#D97706"))
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 42)
+                                    .background(
+                                        isReimbursable
+                                            ? AnyShapeStyle(LinearGradient(colors: [Color(hex: "#F59E0B"), Color(hex: "#D97706")], startPoint: .leading, endPoint: .trailing))
+                                            : AnyShapeStyle(Color(hex: "#FEF3C7"))
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color(hex: "#F59E0B").opacity(isReimbursable ? 0 : 0.4), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                     .padding(16)
                 }
@@ -250,7 +361,94 @@ struct QuickAddTransactionView: View {
                 }
             }
             .onAppear(perform: setupInitialState)
+            .sheet(isPresented: $showInstallmentSheet) {
+                installmentConfigSheet
+            }
         }
+    }
+
+    private var installmentConfigSheet: some View {
+        let p = store.themeStyle.palette
+        let cal = Calendar.current
+        let startComps = cal.dateComponents([.year, .month], from: installmentStartDate)
+        let curComps = cal.dateComponents([.year, .month], from: Date())
+        let elapsed = ((curComps.year ?? 2026) - (startComps.year ?? 2026)) * 12 + ((curComps.month ?? 1) - (startComps.month ?? 1))
+        let draftPeriods = max(2, installmentPeriods == 1 ? 6 : installmentPeriods)
+        let pastCount = max(0, min(draftPeriods - 1, elapsed))
+        let generatedNow = max(1, min(draftPeriods, elapsed + 1))
+
+        return NavigationStack {
+            Form {
+                Section("分期期数（每期金额为当前输入金额）") {
+                    HStack(spacing: 8) {
+                        ForEach([3, 6, 12, 24], id: \.self) { n in
+                            let sel = draftPeriods == n
+                            Button {
+                                HapticManager.keyTap(enabled: store.hapticEnabled)
+                                installmentPeriods = n
+                            } label: {
+                                Text("\(n)期")
+                                    .font(.system(size: 13, weight: sel ? .bold : .medium))
+                                    .foregroundColor(sel ? .white : p.textPrimary)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 7)
+                                    .background(sel ? p.primary : p.surfaceElevated)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Stepper("自定义期数：\(draftPeriods) 期", value: Binding(
+                        get: { draftPeriods },
+                        set: { installmentPeriods = max(2, min(60, $0)) }
+                    ), in: 2...60)
+                }
+
+                Section("每月还款日与小月规则") {
+                    Stepper("每月还款日：\(installmentRepayDay) 日", value: $installmentRepayDay, in: 1...31)
+                    if installmentRepayDay >= 29 {
+                        Stepper(
+                            installmentShortAdvance == 0 ? "小月规则：当月最后一天" : "小月（28/29/30天）提前 \(installmentShortAdvance) 天",
+                            value: $installmentShortAdvance,
+                            in: 0...3
+                        )
+                    }
+                }
+
+                Section("分期开始日期（支持自动补录往期）") {
+                    DatePicker("开始日期", selection: $installmentStartDate, displayedComponents: .date)
+                    if pastCount > 0 {
+                        Text("从 \(LuminaFormat.ymd(from: installmentStartDate)) 开始：将自动补录前 \(pastCount) 期至对应历史月份，并记录本期（共生成 \(generatedNow)/\(draftPeriods) 期），剩余 \(max(0, draftPeriods - generatedNow)) 期按月自动续记。")
+                            .font(.system(size: 12))
+                            .foregroundColor(p.primary)
+                    } else {
+                        Text("将从 \(LuminaFormat.ymd(from: installmentStartDate)) 开始记入第 1/\(draftPeriods) 期，剩余 \(draftPeriods - 1) 期每月 \(installmentRepayDay) 日自动入账。")
+                            .font(.system(size: 12))
+                            .foregroundColor(p.textSecondary)
+                    }
+                }
+
+                if installmentPeriods > 1 {
+                    Section {
+                        Button("取消分期（恢复单笔账单）", role: .destructive) {
+                            installmentPeriods = 1
+                            showInstallmentSheet = false
+                        }
+                    }
+                }
+            }
+            .navigationTitle("分期设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("关闭") { showInstallmentSheet = false } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("应用分期") {
+                        if installmentPeriods < 2 { installmentPeriods = 6 }
+                        showInstallmentSheet = false
+                    }.fontWeight(.bold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private func quickDateChip(_ label: String, date: Date) -> some View {
@@ -279,9 +477,14 @@ struct QuickAddTransactionView: View {
             selectedAccountId = tx.accountId
             selectedTargetAccountId = tx.targetAccountId ?? ""
             selectedCategoryId = tx.categoryId ?? ""
+            isReimbursable = tx.reimbursable
+            excludeFromStats = tx.excluded
+            installmentPeriods = 1
         } else {
             txType = initialType
             selectedDate = initialDate ?? Date()
+            installmentStartDate = selectedDate
+            installmentRepayDay = Calendar.current.component(.day, from: selectedDate)
             selectedAccountId = store.snapshot.accounts.first?.id ?? ""
             selectedTargetAccountId = store.snapshot.accounts.first(where: { $0.id != selectedAccountId })?.id ?? ""
             if preferMilkTeaCategory, let mtCat = enabledCategories.first(where: {
@@ -324,13 +527,25 @@ struct QuickAddTransactionView: View {
                 occurredAt: occurredMs,
                 note: note,
                 recurringRuleId: editingTx?.recurringRuleId,
+                isReimbursable: (txType != .transfer && isReimbursable) ? 1 : 0,
+                excludeFromStats: excludeFromStats ? 1 : 0,
                 createdBy: editingTx?.createdBy,
                 updatedBy: store.currentUser?.id,
                 createdAt: editingTx?.createdAt ?? Date.nowMs,
                 updatedAt: Date.nowMs,
                 deletedAt: nil
             )
-            store.saveTransaction(tx)
+            if editingTx == nil && txType != .transfer && installmentPeriods > 1 {
+                store.saveTransaction(
+                    tx,
+                    installmentCount: installmentPeriods,
+                    installmentRepayDay: installmentRepayDay,
+                    installmentShortMonthAdvance: installmentShortAdvance,
+                    installmentStartDate: installmentStartDate
+                )
+            } else {
+                store.saveTransaction(tx)
+            }
             dismiss()
             return
         }

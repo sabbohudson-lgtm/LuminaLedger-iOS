@@ -29,6 +29,7 @@ final class LocalSQLiteStore {
         case expiryItems = "expiry_items"
         case timelineEvents = "timeline_events"
         case todoTasks = "todo_tasks"
+        case goodItems = "good_items"
     }
 
     private init() {
@@ -186,6 +187,7 @@ final class LocalSQLiteStore {
         let expiries: [ExpiryItem] = queryUnsafe(table: .expiryItems, scopeId: nil, includeDeleted: false)
         let timelines: [TimelineEvent] = queryUnsafe(table: .timelineEvents, scopeId: nil, includeDeleted: false)
         let todos: [TodoTask] = queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: false)
+        let goods: [GoodItem] = queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: false)
 
         return LedgerSnapshot(
             accounts: accounts.sorted { $0.sortOrder < $1.sortOrder },
@@ -200,7 +202,8 @@ final class LocalSQLiteStore {
             savingsRecords: records.sorted { $0.occurredAt > $1.occurredAt },
             expiryItems: expiries.sorted { $0.expireDate < $1.expireDate },
             timelineEvents: timelines.sorted { ($0.eventDate, $0.startTime) < ($1.eventDate, $1.startTime) },
-            todoTasks: todos.sorted { ($0.isCompleted, $0.dueDate ?? "9999-99-99", -$0.updatedAt) < ($1.isCompleted, $1.dueDate ?? "9999-99-99", -$1.updatedAt) }
+            todoTasks: todos.sorted { ($0.isCompleted, $0.dueDate ?? "9999-99-99", -$0.updatedAt) < ($1.isCompleted, $1.dueDate ?? "9999-99-99", -$1.updatedAt) },
+            goodItems: goods.sorted { ($0.rating, $0.updatedAt) > ($1.rating, $1.updatedAt) }
         )
     }
 
@@ -220,7 +223,8 @@ final class LocalSQLiteStore {
             savingsRecords: queryUnsafe(table: .savingsRecords, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
             expiryItems: queryUnsafe(table: .expiryItems, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
             timelineEvents: queryUnsafe(table: .timelineEvents, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
-            todoTasks: queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs)
+            todoTasks: queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
+            goodItems: queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs)
         )
     }
 
@@ -254,6 +258,7 @@ final class LocalSQLiteStore {
         merge(.expiryItems, payload.expiryItems, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
         merge(.timelineEvents, payload.timelineEvents, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
         merge(.todoTasks, payload.todoTasks, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
+        merge(.goodItems, payload.goodItems, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
 
         exec("COMMIT;")
     }
@@ -276,6 +281,7 @@ final class LocalSQLiteStore {
     }
 
     private func applyBalanceEffectUnsafe(tx: LedgerTransaction, reverse: Bool, now: Int64) {
+        if tx.excluded { return }
         let sign: Int64 = reverse ? -1 : 1
         switch tx.txType {
         case .expense:

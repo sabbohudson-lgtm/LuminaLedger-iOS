@@ -6,6 +6,8 @@ final class PreferencesManager {
 
     static let defaultAssetCategories = ["电子设备", "数码配件", "居家家电", "服饰箱包", "交通工具", "其他"]
     static let defaultSavingsLocations = ["微信", "支付宝", "银行卡", "小荷包", "现金"]
+    static let defaultGoodItemChannels = ["淘宝", "京东", "拼多多", "抖音", "线下", "其他"]
+    static let defaultGoodItemCategories = ["厨房", "日用", "家居", "医药", "数码", "服饰", "美食", "其他"]
 
     private enum Keys {
         static let authToken = "lumina_ios_auth_token"
@@ -16,11 +18,15 @@ final class PreferencesManager {
         static let themeStyle = "lumina_ios_theme_style"
         static let hideAmounts = "lumina_ios_hide_amounts"
         static let hapticEnabled = "lumina_ios_haptic_enabled"
+        static let autoReimburseMemoEnabled = "lumina_ios_auto_reimburse_memo"
         static let customBgPath = "lumina_ios_custom_bg_path"
         static let customBgVeil = "lumina_ios_custom_bg_veil"
         static let assetCategories = "lumina_ios_asset_categories"
         static let savingsLocations = "lumina_ios_savings_locations"
+        static let goodItemChannels = "lumina_ios_good_item_channels"
+        static let goodItemCategories = "lumina_ios_good_item_categories"
         static let dailyReminder = "lumina_ios_daily_reminder"
+        static let customReminders = "lumina_ios_custom_reminders"
     }
 
     var authToken: String {
@@ -102,6 +108,14 @@ final class PreferencesManager {
         set { defaults.set(newValue, forKey: Keys.hapticEnabled) }
     }
 
+    var autoReimburseMemoEnabled: Bool {
+        get {
+            if defaults.object(forKey: Keys.autoReimburseMemoEnabled) == nil { return true }
+            return defaults.bool(forKey: Keys.autoReimburseMemoEnabled)
+        }
+        set { defaults.set(newValue, forKey: Keys.autoReimburseMemoEnabled) }
+    }
+
     var customBgPath: String? {
         get { defaults.string(forKey: Keys.customBgPath)?.nilIfBlank }
         set {
@@ -142,6 +156,32 @@ final class PreferencesManager {
         }
     }
 
+    var goodItemChannels: [String] {
+        get {
+            let list = defaults.stringArray(forKey: Keys.goodItemChannels) ?? Self.defaultGoodItemChannels
+            return list.isEmpty ? Self.defaultGoodItemChannels : list
+        }
+        set {
+            var clean = Array(NSOrderedSet(array: newValue.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0 != "全部" })) as? [String] ?? []
+            clean.removeAll { $0 == "其他" }
+            clean.append("其他")
+            defaults.set(clean, forKey: Keys.goodItemChannels)
+        }
+    }
+
+    var goodItemCategories: [String] {
+        get {
+            let list = defaults.stringArray(forKey: Keys.goodItemCategories) ?? Self.defaultGoodItemCategories
+            return list.isEmpty ? Self.defaultGoodItemCategories : list
+        }
+        set {
+            var clean = Array(NSOrderedSet(array: newValue.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0 != "全部" })) as? [String] ?? []
+            clean.removeAll { $0 == "其他" }
+            clean.append("其他")
+            defaults.set(clean, forKey: Keys.goodItemCategories)
+        }
+    }
+
     var dailyReminder: DailyReminderConfig {
         get {
             guard let data = defaults.data(forKey: Keys.dailyReminder),
@@ -153,6 +193,19 @@ final class PreferencesManager {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 defaults.set(data, forKey: Keys.dailyReminder)
+            }
+        }
+    }
+
+    var customReminders: [CustomDateReminder] {
+        get {
+            guard let data = defaults.data(forKey: Keys.customReminders),
+                  let list = try? JSONDecoder().decode([CustomDateReminder].self, from: data) else { return [] }
+            return list.sorted { $0.triggerAtMillis < $1.triggerAtMillis }
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.customReminders)
             }
         }
     }

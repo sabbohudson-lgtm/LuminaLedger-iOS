@@ -36,25 +36,59 @@ struct HomeView: View {
         Dictionary(uniqueKeysWithValues: store.snapshot.accounts.map { ($0.id, $0) })
     }
 
+    private var isAllTime: Bool {
+        store.activeLedger?.isAllTimeDisplay == true
+    }
+
     private var monthTxs: [LedgerTransaction] {
-        store.snapshot.transactions
-            .filter { LuminaFormat.ym(fromMs: $0.occurredAt) == store.selectedMonth }
-            .sorted { $0.occurredAt > $1.occurredAt }
+        let base = isAllTime
+            ? store.snapshot.transactions
+            : store.snapshot.transactions.filter { LuminaFormat.ym(fromMs: $0.occurredAt) == store.selectedMonth }
+        return base.sorted { $0.occurredAt > $1.occurredAt }
+    }
+
+    private var statTxs: [LedgerTransaction] {
+        monthTxs.filter { !$0.excluded }
     }
 
     private var monthExpense: Int64 {
-        monthTxs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
+        statTxs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
     }
 
     private var monthIncome: Int64 {
-        monthTxs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        statTxs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
     }
 
     private var trendPoints: [TrendDataPoint] {
+        if isAllTime {
+            // Aggregate chronologically across all active months
+            let grouped = Dictionary(grouping: statTxs, by: { LuminaFormat.ym(fromMs: $0.occurredAt) })
+            let yms = grouped.keys.sorted()
+            guard !yms.isEmpty else { return [] }
+            let vals: [Double] = yms.map { ym in
+                let list = grouped[ym] ?? []
+                switch chartTab {
+                case .expense:
+                    return Double(list.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }) / 100.0
+                case .income:
+                    return Double(list.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }) / 100.0
+                case .balance:
+                    let inc = list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
+                    let exp = list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+                    return max(0, Double(inc - exp) / 100.0)
+                }
+            }
+            if vals.count == 1 {
+                return [TrendDataPoint(xFraction: 0.5, value: vals[0])]
+            }
+            return vals.enumerated().map { idx, v in
+                TrendDataPoint(xFraction: Double(idx) / Double(vals.count - 1), value: v)
+            }
+        }
         let days = LuminaFormat.daysInMonth(store.selectedMonth)
         var daily = Array(repeating: 0.0, count: days)
         let cal = Calendar.current
-        for tx in monthTxs {
+        for tx in statTxs {
             let d = max(0, min(days - 1, cal.component(.day, from: Date(ms: tx.occurredAt)) - 1))
             switch chartTab {
             case .expense:
@@ -84,7 +118,7 @@ struct HomeView: View {
     private var breakdownRows: [(name: String, cents: Int64, pct: Double, color: Color)] {
         let p = store.themeStyle.palette
         var sums: [String: Int64] = [:]
-        for tx in monthTxs where tx.txType == .expense {
+        for tx in statTxs where tx.txType == .expense {
             let cid = tx.categoryId ?? "__other"
             sums[cid, default: 0] += tx.amountCents + tx.feeCents
         }
@@ -113,7 +147,7 @@ struct HomeView: View {
             dict[dk, default: []].append(tx)
         }
         return order.map { dk in
-            let dayAll = monthTxs.filter { LuminaFormat.ymd(fromMs: $0.occurredAt) == dk }
+            let dayAll = statTxs.filter { LuminaFormat.ymd(fromMs: $0.occurredAt) == dk }
             let exp = dayAll.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
             let inc = dayAll.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
             var parts: [String] = []
@@ -148,6 +182,15 @@ struct HomeView: View {
                                         .background(p.primarySoft)
                                         .clipShape(Capsule())
                                 }
+                                if isAllTime {
+                                    Text("全部汇总")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(Color(hex: "#D97706"))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(hex: "#FEF3C7"))
+                                        .clipShape(Capsule())
+                                }
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(p.textMuted)
@@ -155,13 +198,15 @@ struct HomeView: View {
                         }
                         Spacer()
                         HStack(spacing: 8) {
-                            Button { showMonthPicker = true } label: {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundColor(p.textPrimary)
-                                    .frame(width: 36, height: 36)
-                                    .background(p.surface.opacity(0.85))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            if !isAllTime {
+                                Button { showMonthPicker = true } label: {
+                                    Image(systemName: "calendar")
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundColor(p.textPrimary)
+                                        .frame(width: 36, height: 36)
+                                        .background(p.surface.opacity(0.85))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
                             }
                             Button { showSearch = true } label: {
                                 Image(systemName: "magnifyingglass")
@@ -200,26 +245,42 @@ struct HomeView: View {
                                     }
                                 }
                                 Spacer()
-                                Button { showMonthPicker = true } label: {
-                                    Text("\(LuminaFormat.monthBadge(store.selectedMonth)) ▾")
+                                if isAllTime {
+                                    Text("全部汇总")
                                         .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundColor(p.textPrimary)
+                                        .foregroundColor(p.primary)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 5)
-                                        .background(p.surfaceElevated)
+                                        .background(p.primarySoft)
                                         .clipShape(Capsule())
+                                } else {
+                                    Button { showMonthPicker = true } label: {
+                                        Text("\(LuminaFormat.monthBadge(store.selectedMonth)) ▾")
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundColor(p.textPrimary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(p.surfaceElevated)
+                                            .clipShape(Capsule())
+                                    }
                                 }
                             }
 
                             LavenderAreaTrendChart(points: trendPoints, accent: chartTab == .income ? p.income : p.primary)
                                 .frame(height: 112)
 
-                            HStack {
-                                let d = LuminaFormat.daysInMonth(store.selectedMonth)
-                                ForEach(["1日", "7日", "14日", "21日", "\(d)日"], id: \.self) { lbl in
-                                    Text(lbl).font(.system(size: 10.5).monospacedDigit()).foregroundColor(p.textMuted)
-                                    if lbl != "\(d)日" { Spacer() }
+                            if !isAllTime {
+                                HStack {
+                                    let d = LuminaFormat.daysInMonth(store.selectedMonth)
+                                    ForEach(["1日", "7日", "14日", "21日", "\(d)日"], id: \.self) { lbl in
+                                        Text(lbl).font(.system(size: 10.5).monospacedDigit()).foregroundColor(p.textMuted)
+                                        if lbl != "\(d)日" { Spacer() }
+                                    }
                                 }
+                            } else {
+                                Text("按月份汇总展示全部历史走势")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(p.textMuted)
                             }
                         }
                     }
@@ -248,7 +309,7 @@ struct HomeView: View {
                                     )
                                     VStack(spacing: 10) {
                                         if breakdownRows.isEmpty {
-                                            Text("本月暂无支出分类数据")
+                                            Text(isAllTime ? "暂无支出分类数据" : "本月暂无支出分类数据")
                                                 .font(.system(size: 12.5))
                                                 .foregroundColor(p.textMuted)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -293,7 +354,7 @@ struct HomeView: View {
                     if groupedRecent.isEmpty {
                         LuminaCard(cornerRadius: 20, padding: 28) {
                             VStack(spacing: 6) {
-                                Text("本月暂无收支记录").font(.system(size: 14, weight: .medium)).foregroundColor(p.textSecondary)
+                                Text(isAllTime ? "该账本暂无收支记录" : "本月暂无收支记录").font(.system(size: 14, weight: .medium)).foregroundColor(p.textSecondary)
                                 Text("点击底部「+」按钮开始随手一记").font(.system(size: 12)).foregroundColor(p.textMuted)
                             }
                             .frame(maxWidth: .infinity)
@@ -367,14 +428,14 @@ struct HomeView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text("本月支出").font(.system(size: 13, weight: .medium)).foregroundColor(p.textSecondary)
+                    Text(isAllTime ? "累计支出" : "本月支出").font(.system(size: 13, weight: .medium)).foregroundColor(p.textSecondary)
                     Button { store.toggleHideAmounts() } label: {
                         Image(systemName: store.hideAmounts ? "eye.slash" : "eye")
                             .font(.system(size: 13.5))
                             .foregroundColor(p.textMuted)
                     }
                     Spacer()
-                    Text(LuminaFormat.ymDisplay(store.selectedMonth))
+                    Text(isAllTime ? "全部汇总" : LuminaFormat.ymDisplay(store.selectedMonth))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(p.textMuted)
                 }
@@ -385,13 +446,13 @@ struct HomeView: View {
 
                 HStack(spacing: 32) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("本月收入").font(.system(size: 11.5)).foregroundColor(p.textMuted)
+                        Text(isAllTime ? "累计收入" : "本月收入").font(.system(size: 11.5)).foregroundColor(p.textMuted)
                         Text(LuminaFormat.yuanSpaced(monthIncome, hidden: store.hideAmounts))
                             .font(.system(size: 15.5, weight: .bold).monospacedDigit())
                             .foregroundColor(p.textPrimary)
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("结余").font(.system(size: 11.5)).foregroundColor(p.textMuted)
+                        Text(isAllTime ? "累计结余" : "结余").font(.system(size: 11.5)).foregroundColor(p.textMuted)
                         Text(LuminaFormat.yuanSpaced(balance, hidden: store.hideAmounts))
                             .font(.system(size: 15.5, weight: .bold).monospacedDigit())
                             .foregroundColor(p.textPrimary)
@@ -418,8 +479,8 @@ struct HomeView: View {
         let title = tx.txType == .transfer ? "\(acc?.name ?? "账户") → \(targetAcc?.name ?? "目标")" : (cat?.name ?? "其他")
         let author = (store.activeLedger?.isShared == true && tx.createdBy != nil) ? (store.memberDisplayNameMap[tx.createdBy!] ?? "") : ""
         let subParts = [LuminaFormat.dotDateHour(fromMs: tx.occurredAt), tx.note, author].filter { !$0.isEmpty }
-        let amtColor = tx.txType == .income ? p.income : (tx.txType == .transfer ? p.textSecondary : p.expense)
-        let prefix = tx.txType == .income ? "+" : (tx.txType == .expense ? "-" : "")
+        let amtColor = tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : (tx.txType == .transfer ? p.textSecondary : p.expense))
+        let prefix = tx.excluded ? "" : (tx.txType == .income ? "+" : (tx.txType == .expense ? "-" : ""))
 
         Button {
             viewingTx = tx
@@ -427,7 +488,25 @@ struct HomeView: View {
             HStack(spacing: 12) {
                 CategoryIconBadge(iconKey: iconKey, color: color, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
+                    HStack(spacing: 5) {
+                        Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
+                        if tx.excluded {
+                            Text("不入账")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "#64748B"))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color(hex: "#F1F5F9"))
+                                .clipShape(Capsule())
+                        }
+                        if tx.reimbursable {
+                            Text("待报销")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "#D97706"))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color(hex: "#FEF3C7"))
+                                .clipShape(Capsule())
+                        }
+                    }
                     Text(subParts.joined(separator: " · "))
                         .font(.system(size: 11.5).monospacedDigit())
                         .foregroundColor(p.textMuted)
@@ -471,6 +550,10 @@ struct HomeView: View {
             detailRow("记账账户", tx.txType == .transfer ? "\(acc?.name ?? "") → \(targetAcc?.name ?? "")" : (acc?.name ?? ""))
             detailRow("记录时间", LuminaFormat.dotDateHour(fromMs: tx.occurredAt))
             detailRow("备注说明", tx.note.isEmpty ? "无备注" : tx.note)
+            if tx.excluded || tx.reimbursable {
+                let flags = [tx.excluded ? "不入账（不计入统计）" : nil, tx.reimbursable ? "待报销" : nil].compactMap { $0 }.joined(separator: " · ")
+                detailRow("账单标记", flags)
+            }
             Spacer()
             HStack(spacing: 12) {
                 Button {
@@ -515,21 +598,51 @@ struct HomeView: View {
         return NavigationStack {
             List {
                 ForEach(store.ledgers) { l in
-                    Button {
-                        store.selectLedger(l.id)
-                        showLedgerPicker = false
-                    } label: {
-                        HStack {
-                            Circle().fill(Color(hex: l.colorHex)).frame(width: 10, height: 10)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(l.name).font(.system(size: 15.5, weight: .semibold)).foregroundColor(p.textPrimary)
-                                Text(l.isShared ? "好友共享 · \(l.members.count)人" : "个人账本")
-                                    .font(.system(size: 12)).foregroundColor(p.textMuted)
+                    HStack(spacing: 10) {
+                        Button {
+                            store.selectLedger(l.id)
+                            showLedgerPicker = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle().fill(Color(hex: l.colorHex)).frame(width: 10, height: 10)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 5) {
+                                        Text(l.name).font(.system(size: 15.5, weight: .semibold)).foregroundColor(p.textPrimary)
+                                        Text(l.ledgerTypeEnum.shortLabel)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(Color(hex: l.colorHex))
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Color(hex: l.colorHex).opacity(0.14))
+                                            .clipShape(Capsule())
+                                        Text(l.displayModeEnum.shortLabel)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(l.isAllTimeDisplay ? Color(hex: "#D97706") : p.primary)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(l.isAllTimeDisplay ? Color(hex: "#FEF3C7") : p.primarySoft)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(l.isShared ? "好友共享 · \(l.members.count)人" : (l.description.isEmpty ? "个人账本" : l.description))
+                                        .font(.system(size: 12)).foregroundColor(p.textMuted)
+                                }
+                                Spacer()
                             }
-                            Spacer()
-                            if l.id == store.activeLedgerId {
-                                Text("当前").font(.system(size: 12, weight: .bold)).foregroundColor(p.primary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if l.ownerId == store.currentUser?.id {
+                            Button(l.isAllTimeDisplay ? "切按月" : "切汇总") {
+                                Task { await store.toggleLedgerDisplayMode(l) }
                             }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(p.primary)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(p.primarySoft)
+                            .clipShape(Capsule())
+                        }
+                        if l.id == store.activeLedgerId {
+                            Image(systemName: "checkmark.circle.fill").foregroundColor(p.primary)
                         }
                     }
                 }
@@ -600,6 +713,9 @@ struct HomeView: View {
             let amt = LuminaFormat.centsToInput(tx.amountCents)
             return catName.contains(q) || note.contains(q) || amt.contains(q)
         }
+        let statRes = results.filter { !$0.excluded }
+        let resExp = statRes.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let resInc = statRes.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
         return NavigationStack {
             VStack(spacing: 10) {
                 TextField("搜索金额、分类名称或备注...", text: $searchQuery)
@@ -607,6 +723,22 @@ struct HomeView: View {
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 16)
+
+                if !results.isEmpty {
+                    HStack {
+                        Text("共 \(results.count) 笔").font(.system(size: 12, weight: .semibold)).foregroundColor(.secondary)
+                        Spacer()
+                        if resExp > 0 {
+                            Text("支 \(LuminaFormat.yuan(resExp, hidden: store.hideAmounts))")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundColor(store.themeStyle.palette.expense)
+                        }
+                        if resInc > 0 {
+                            Text("收 \(LuminaFormat.yuan(resInc, hidden: store.hideAmounts))")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundColor(store.themeStyle.palette.income)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
 
                 List(results) { tx in
                     transactionRow(tx)

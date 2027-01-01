@@ -203,7 +203,7 @@ struct MemosView: View {
     @State private var editing: MemoItem? = nil
     @State private var showEditor = false
 
-    private let tags = ["全部", "随记", "待办", "灵感", "购物", "工作"]
+    private let tags = ["全部", "待报销", "随记", "待办", "灵感", "购物", "工作"]
 
     private var filteredMemos: [MemoItem] {
         store.snapshot.memos.filter { selectedTag == "全部" || $0.tag == selectedTag }
@@ -328,15 +328,15 @@ private struct MemoEditorSheet: View {
     @State private var enableReminder = false
     @State private var reminderDate = Date().addingTimeInterval(3600)
 
-    private let tags = ["随记", "待办", "灵感", "购物", "工作"]
+    private let tags = ["随记", "待报销", "待办", "灵感", "购物", "工作"]
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("标题（选填）", text: $title)
-                Picker("标签", selection: $tag) {
+                Picker("分类标签", selection: $tag) {
                     ForEach(tags, id: \.self) { Text($0).tag($0) }
-                }.pickerStyle(.segmented)
+                }
                 TextEditor(text: $content).frame(minHeight: 140)
                 Toggle("置顶", isOn: $isPinned)
                 Toggle("开启精准时间提醒", isOn: $enableReminder)

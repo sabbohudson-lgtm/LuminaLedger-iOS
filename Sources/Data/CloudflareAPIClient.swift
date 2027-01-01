@@ -184,21 +184,43 @@ final class CloudflareAPIClient {
         try await send(method: "DELETE", path: "/api/friends/\(friendshipId)", token: token)
     }
 
-    func createLedger(token: String, name: String, description: String, isShared: Bool, colorHex: String) async throws -> LedgersResponse {
+    func createLedger(
+        token: String,
+        name: String,
+        description: String,
+        isShared: Bool,
+        colorHex: String,
+        ledgerType: String = "DAILY",
+        displayMode: String = "MONTHLY"
+    ) async throws -> LedgersResponse {
         let body = try JSONSerialization.data(withJSONObject: [
             "name": name,
             "description": description,
             "isShared": isShared,
-            "colorHex": colorHex
+            "colorHex": colorHex,
+            "ledgerType": ledgerType,
+            "displayMode": displayMode
         ])
         return try await send(method: "POST", path: "/api/ledgers", token: token, body: body)
     }
 
-    func updateLedger(token: String, ledgerId: String, name: String, description: String) async throws -> LedgersResponse {
-        let body = try JSONSerialization.data(withJSONObject: [
+    func updateLedger(
+        token: String,
+        ledgerId: String,
+        name: String,
+        description: String,
+        ledgerType: String? = nil,
+        displayMode: String? = nil,
+        colorHex: String? = nil
+    ) async throws -> LedgersResponse {
+        var payload: [String: Any] = [
             "name": name,
             "description": description
-        ])
+        ]
+        if let ledgerType { payload["ledgerType"] = ledgerType }
+        if let displayMode { payload["displayMode"] = displayMode }
+        if let colorHex { payload["colorHex"] = colorHex }
+        let body = try JSONSerialization.data(withJSONObject: payload)
         return try await send(method: "PUT", path: "/api/ledgers/\(ledgerId)", token: token, body: body)
     }
 

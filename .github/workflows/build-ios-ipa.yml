@@ -52,7 +52,9 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             build 2>&1 | tee xcodebuild.log || {
               echo "========== XCODEBUILD ERRORS =========="
-              grep -n -E "error:" xcodebuild.log | tail -n 60 || true
+              grep -n -E "(error:|fatal error:|actool)" xcodebuild.log | tail -n 80 || true
+              echo "========== LAST 40 LOG LINES =========="
+              tail -n 40 xcodebuild.log || true
               exit 65
             }
 

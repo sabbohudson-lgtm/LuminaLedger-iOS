@@ -26,8 +26,19 @@ struct MineView: View {
         return max(1, LuminaFormat.daysBetween(startYmd: LuminaFormat.ymd(fromMs: earliest), endYmd: LuminaFormat.todayYmd()) + 1)
     }
 
+    private var isAllTime: Bool {
+        store.activeLedger?.isAllTimeDisplay == true
+    }
+
     private func monthTotals(_ ym: String) -> (exp: Int64, inc: Int64, bal: Int64) {
-        let txs = store.snapshot.transactions.filter { LuminaFormat.ym(fromMs: $0.occurredAt) == ym }
+        let txs = store.snapshot.transactions.filter { !$0.excluded && LuminaFormat.ym(fromMs: $0.occurredAt) == ym }
+        let exp = txs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
+        let inc = txs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
+        return (exp, inc, inc - exp)
+    }
+
+    private var allTimeTotals: (exp: Int64, inc: Int64, bal: Int64) {
+        let txs = store.snapshot.transactions.filter { !$0.excluded }
         let exp = txs.filter { $0.txType == .expense }.reduce(0) { $0 + $1.amountCents + $1.feeCents }
         let inc = txs.filter { $0.txType == .income }.reduce(0) { $0 + $1.amountCents }
         return (exp, inc, inc - exp)
@@ -35,11 +46,11 @@ struct MineView: View {
 
     var body: some View {
         let p = store.themeStyle.palette
-        let cur = monthTotals(store.selectedMonth)
+        let cur = isAllTime ? allTimeTotals : monthTotals(store.selectedMonth)
         let prev = monthTotals(LuminaFormat.shiftYm(store.selectedMonth, byMonths: -1))
-        let expD = LuminaFormat.momDelta(current: cur.exp, previous: prev.exp)
-        let incD = LuminaFormat.momDelta(current: cur.inc, previous: prev.inc)
-        let balD = LuminaFormat.momDelta(current: cur.bal, previous: prev.bal)
+        let expDeltaText = isAllTime ? "全部汇总" : LuminaFormat.momDelta(current: cur.exp, previous: prev.exp).text
+        let incDeltaText = isAllTime ? "全部汇总" : LuminaFormat.momDelta(current: cur.inc, previous: prev.inc).text
+        let balDeltaText = isAllTime ? "累计结余" : LuminaFormat.momDelta(current: cur.bal, previous: prev.bal).text
 
         LuminaBackdrop {
             ScrollView(showsIndicators: false) {
@@ -80,14 +91,14 @@ struct MineView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 2. Three-Column Monthly Overview Card
+                    // 2. Three-Column Monthly / All-Time Overview Card
                     LuminaCard(cornerRadius: 22, padding: 14) {
                         HStack(spacing: 0) {
-                            metricCol("本月支出", val: LuminaFormat.yuanSpaced(cur.exp, hidden: store.hideAmounts), delta: expD.text, color: p.expense)
+                            metricCol(isAllTime ? "累计支出" : "本月支出", val: LuminaFormat.yuanSpaced(cur.exp, hidden: store.hideAmounts), delta: expDeltaText, color: p.expense)
                             Divider().frame(height: 44)
-                            metricCol("本月收入", val: LuminaFormat.yuanSpaced(cur.inc, hidden: store.hideAmounts), delta: incD.text, color: p.income)
+                            metricCol(isAllTime ? "累计收入" : "本月收入", val: LuminaFormat.yuanSpaced(cur.inc, hidden: store.hideAmounts), delta: incDeltaText, color: p.income)
                             Divider().frame(height: 44)
-                            metricCol("本月结余", val: LuminaFormat.yuanSpaced(cur.bal, hidden: store.hideAmounts), delta: balD.text, color: p.textPrimary)
+                            metricCol(isAllTime ? "累计结余" : "本月结余", val: LuminaFormat.yuanSpaced(cur.bal, hidden: store.hideAmounts), delta: balDeltaText, color: p.textPrimary)
                         }
                     }
 
@@ -116,11 +127,18 @@ struct MineView: View {
                     // 4. Settings List Card (Reminder + Custom Global BG + Haptic + About)
                     LuminaCard(cornerRadius: 22, padding: 14) {
                         VStack(spacing: 0) {
+                            let activeCustomCnt = store.customReminders.filter { $0.enabled && $0.triggerAtMillis > Date.nowMs }.count
+                            let remSub: String = {
+                                var parts: [String] = []
+                                if store.dailyReminder.enabled { parts.append("每天 \(store.dailyReminder.formattedTime)") }
+                                if activeCustomCnt > 0 { parts.append("\(activeCustomCnt) 条自定义日期提醒") }
+                                return parts.isEmpty ? "管理每日提醒与自定义日期提醒" : parts.joined(separator: " · ")
+                            }()
                             settingsRow(
                                 symbol: "bell.badge",
                                 tint: Color(hex: "#EE9E5E"),
-                                title: "记账提醒",
-                                subtitle: store.dailyReminder.enabled ? "每天 \(store.dailyReminder.formattedTime) · 含纪念日/备忘提醒" : "未开启每日提醒"
+                                title: "提醒中心",
+                                subtitle: remSub
                             ) { showReminderSheet = true }
                             Divider().overlay(p.cardBorder)
 
@@ -153,6 +171,26 @@ struct MineView: View {
                                 ))
                                 .labelsHidden()
                                 .tint(p.primary)
+                            }
+                            .padding(.vertical, 10)
+                            Divider().overlay(p.cardBorder)
+
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#FEF3C7"))
+                                    Image(systemName: "doc.text.fill").font(.system(size: 17, weight: .semibold)).foregroundColor(Color(hex: "#D97706"))
+                                }.frame(width: 36, height: 36)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("待报销自动记入备忘录").font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
+                                    Text("记账勾选报销后自动写入「待报销」分类").font(.system(size: 11.5)).foregroundColor(p.textMuted)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { store.autoReimburseMemoEnabled },
+                                    set: { store.setAutoReimburseMemoEnabled($0) }
+                                ))
+                                .labelsHidden()
+                                .tint(Color(hex: "#D97706"))
                             }
                             .padding(.vertical, 10)
                             Divider().overlay(p.cardBorder)
@@ -511,7 +549,7 @@ private struct CustomBackgroundSheet: View {
     }
 }
 
-// MARK: - Daily & Item Reminder Settings
+// MARK: - Daily & Custom Date Reminder Center
 
 private struct ReminderSettingsSheet: View {
     @EnvironmentObject var store: AppStore
@@ -520,7 +558,13 @@ private struct ReminderSettingsSheet: View {
     @State private var timeDate = Date()
     @State private var message = ""
 
+    @State private var showAddCustom = false
+    @State private var customTitle = ""
+    @State private var customNote = ""
+    @State private var customDate = Date().addingTimeInterval(3600)
+
     var body: some View {
+        let nowMs = Date.nowMs
         NavigationStack {
             Form {
                 Section("每日记账提醒") {
@@ -530,6 +574,93 @@ private struct ReminderSettingsSheet: View {
                         TextField("提醒文案", text: $message)
                     }
                 }
+
+                Section {
+                    if store.customReminders.isEmpty {
+                        Text("暂无自定义日期提醒，点击下方按钮添加任意日期与时间的精准提醒")
+                            .font(.caption).foregroundColor(.secondary)
+                    } else {
+                        ForEach(store.customReminders) { item in
+                            let expired = item.triggerAtMillis <= nowMs
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.title).font(.system(size: 14.5, weight: .semibold))
+                                        if expired {
+                                            Text("已过期").font(.caption2).foregroundColor(.secondary)
+                                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                                .background(Color(.secondarySystemBackground)).clipShape(Capsule())
+                                        }
+                                    }
+                                    Text(LuminaFormat.reminderDateTime(fromMs: item.triggerAtMillis))
+                                        .font(.caption.monospacedDigit()).foregroundColor(expired ? .secondary : store.themeStyle.palette.primary)
+                                    if !item.note.isEmpty {
+                                        Text(item.note).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { item.enabled },
+                                    set: { _ in store.toggleCustomReminder(item) }
+                                ))
+                                .labelsHidden()
+                                Button(role: .destructive) {
+                                    store.deleteCustomReminder(item.id)
+                                } label: {
+                                    Image(systemName: "trash").font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+
+                    if showAddCustom {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("提醒标题（如 信用卡还款、交房租）", text: $customTitle)
+                            TextField("备注内容（选填）", text: $customNote)
+                            DatePicker("提醒日期与时间", selection: $customDate, displayedComponents: [.date, .hourAndMinute])
+                            HStack {
+                                Button("取消", role: .cancel) { showAddCustom = false }
+                                    .buttonStyle(.bordered)
+                                Spacer()
+                                Button("添加该提醒") {
+                                    let title = customTitle.trimmingCharacters(in: .whitespaces)
+                                    guard !title.isEmpty else {
+                                        store.showToast("请输入提醒标题", isError: true)
+                                        return
+                                    }
+                                    store.saveCustomReminder(
+                                        CustomDateReminder(
+                                            id: "",
+                                            title: title,
+                                            note: customNote,
+                                            triggerAtMillis: customDate.ms,
+                                            enabled: true
+                                        )
+                                    )
+                                    customTitle = ""
+                                    customNote = ""
+                                    customDate = Date().addingTimeInterval(3600)
+                                    showAddCustom = false
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(store.themeStyle.palette.primary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        Button {
+                            customDate = Date().addingTimeInterval(3600)
+                            showAddCustom = true
+                        } label: {
+                            Label("添加自定义日期提醒", systemImage: "plus.circle.fill")
+                                .foregroundColor(store.themeStyle.palette.primary)
+                        }
+                    }
+                } header: {
+                    Text("自定义日期提醒（\(store.customReminders.count)）")
+                }
+
                 Section("通知测试") {
                     Button("立即发送测试通知（2秒后弹出）") {
                         store.sendTestNotification()
@@ -564,6 +695,6 @@ private struct ReminderSettingsSheet: View {
                 if let d = Calendar.current.date(from: comp) { timeDate = d }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.large])
     }
 }

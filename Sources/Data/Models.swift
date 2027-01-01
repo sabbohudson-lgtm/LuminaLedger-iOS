@@ -73,12 +73,85 @@ struct LedgerMember: Codable, Equatable, Identifiable {
     var id: String { userId }
 }
 
+enum LedgerType: String, CaseIterable, Codable {
+    case daily = "DAILY"
+    case debt = "DEBT"
+    case travel = "TRAVEL"
+    case project = "PROJECT"
+    case social = "SOCIAL"
+    case custom = "CUSTOM"
+
+    var label: String {
+        switch self {
+        case .daily: return "日常账本"
+        case .debt: return "欠款往来"
+        case .travel: return "旅行账本"
+        case .project: return "项目专项"
+        case .social: return "人情往来"
+        case .custom: return "自定义"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .daily: return "日常"
+        case .debt: return "欠款"
+        case .travel: return "旅行"
+        case .project: return "专项"
+        case .social: return "人情"
+        case .custom: return "自定义"
+        }
+    }
+
+    var defaultDisplayMode: LedgerDisplayMode {
+        switch self {
+        case .debt, .travel, .project, .social: return .allTime
+        case .daily, .custom: return .monthly
+        }
+    }
+
+    var defaultColorHex: String {
+        switch self {
+        case .daily: return "#7B7AF7"
+        case .debt: return "#E57373"
+        case .travel: return "#5B9BD5"
+        case .project: return "#4DB6AC"
+        case .social: return "#F0935B"
+        case .custom: return "#9B8AF0"
+        }
+    }
+
+    static func from(_ raw: String?) -> LedgerType {
+        guard let raw else { return .daily }
+        return LedgerType(rawValue: raw.uppercased()) ?? .daily
+    }
+}
+
+enum LedgerDisplayMode: String, CaseIterable, Codable {
+    case monthly = "MONTHLY"
+    case allTime = "ALL_TIME"
+
+    var label: String {
+        self == .allTime ? "全部汇总显示" : "按月分别显示"
+    }
+
+    var shortLabel: String {
+        self == .allTime ? "全部汇总" : "按月统计"
+    }
+
+    static func from(_ raw: String?) -> LedgerDisplayMode {
+        raw?.uppercased() == "ALL_TIME" ? .allTime : .monthly
+    }
+}
+
 struct LedgerBook: Codable, Equatable, Identifiable {
     var id: String
     var name: String
     var description: String
     var iconKey: String
     var colorHex: String
+    var ledgerType: String
+    var displayMode: String
     var ownerId: String
     var isShared: Bool
     var myRole: String
@@ -86,8 +159,12 @@ struct LedgerBook: Codable, Equatable, Identifiable {
     var createdAt: Int64
     var updatedAt: Int64
 
+    var ledgerTypeEnum: LedgerType { LedgerType.from(ledgerType) }
+    var displayModeEnum: LedgerDisplayMode { LedgerDisplayMode.from(displayMode) }
+    var isAllTimeDisplay: Bool { displayModeEnum == .allTime }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, description, iconKey, colorHex, ownerId, isShared, myRole, members, createdAt, updatedAt
+        case id, name, description, iconKey, colorHex, ledgerType, displayMode, ownerId, isShared, myRole, members, createdAt, updatedAt
     }
 
     init(
@@ -96,6 +173,8 @@ struct LedgerBook: Codable, Equatable, Identifiable {
         description: String = "",
         iconKey: String = "book",
         colorHex: String = "#7B7AF7",
+        ledgerType: String = "DAILY",
+        displayMode: String = "MONTHLY",
         ownerId: String = "",
         isShared: Bool = false,
         myRole: String = "owner",
@@ -108,6 +187,8 @@ struct LedgerBook: Codable, Equatable, Identifiable {
         self.description = description
         self.iconKey = iconKey
         self.colorHex = colorHex
+        self.ledgerType = ledgerType
+        self.displayMode = displayMode
         self.ownerId = ownerId
         self.isShared = isShared
         self.myRole = myRole
@@ -123,6 +204,8 @@ struct LedgerBook: Codable, Equatable, Identifiable {
         self.description = (try? c.decode(String.self, forKey: .description)) ?? ""
         self.iconKey = (try? c.decode(String.self, forKey: .iconKey)) ?? "book"
         self.colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#7B7AF7"
+        self.ledgerType = (try? c.decode(String.self, forKey: .ledgerType)) ?? "DAILY"
+        self.displayMode = (try? c.decode(String.self, forKey: .displayMode)) ?? "MONTHLY"
         self.ownerId = (try? c.decode(String.self, forKey: .ownerId)) ?? ""
         if let b = try? c.decode(Bool.self, forKey: .isShared) {
             self.isShared = b
@@ -354,6 +437,8 @@ struct LedgerTransaction: Codable, Equatable, Identifiable {
     var occurredAt: Int64
     var note: String
     var recurringRuleId: String?
+    var isReimbursable: Int
+    var excludeFromStats: Int
     var createdBy: String?
     var updatedBy: String?
     var createdAt: Int64
@@ -361,6 +446,8 @@ struct LedgerTransaction: Codable, Equatable, Identifiable {
     var deletedAt: Int64?
 
     var txType: TransactionType { TransactionType(rawValue: type) ?? .expense }
+    var reimbursable: Bool { isReimbursable != 0 }
+    var excluded: Bool { excludeFromStats != 0 }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -374,11 +461,75 @@ struct LedgerTransaction: Codable, Equatable, Identifiable {
         case occurredAt = "occurred_at"
         case note
         case recurringRuleId = "recurring_rule_id"
+        case isReimbursable = "is_reimbursable"
+        case excludeFromStats = "exclude_from_stats"
         case createdBy = "created_by"
         case updatedBy = "updated_by"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String,
+        ledgerId: String,
+        type: String,
+        amountCents: Int64,
+        feeCents: Int64 = 0,
+        categoryId: String? = nil,
+        accountId: String,
+        targetAccountId: String? = nil,
+        occurredAt: Int64,
+        note: String = "",
+        recurringRuleId: String? = nil,
+        isReimbursable: Int = 0,
+        excludeFromStats: Int = 0,
+        createdBy: String? = nil,
+        updatedBy: String? = nil,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.type = type
+        self.amountCents = amountCents
+        self.feeCents = feeCents
+        self.categoryId = categoryId
+        self.accountId = accountId
+        self.targetAccountId = targetAccountId
+        self.occurredAt = occurredAt
+        self.note = note
+        self.recurringRuleId = recurringRuleId
+        self.isReimbursable = isReimbursable
+        self.excludeFromStats = excludeFromStats
+        self.createdBy = createdBy
+        self.updatedBy = updatedBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.ledgerId = (try? c.decode(String.self, forKey: .ledgerId)) ?? ""
+        self.type = (try? c.decode(String.self, forKey: .type)) ?? "EXPENSE"
+        self.amountCents = (try? c.decode(Int64.self, forKey: .amountCents)) ?? 0
+        self.feeCents = (try? c.decode(Int64.self, forKey: .feeCents)) ?? 0
+        self.categoryId = try? c.decodeIfPresent(String.self, forKey: .categoryId)
+        self.accountId = (try? c.decode(String.self, forKey: .accountId)) ?? ""
+        self.targetAccountId = try? c.decodeIfPresent(String.self, forKey: .targetAccountId)
+        self.occurredAt = (try? c.decode(Int64.self, forKey: .occurredAt)) ?? Date.nowMs
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.recurringRuleId = try? c.decodeIfPresent(String.self, forKey: .recurringRuleId)
+        self.isReimbursable = (try? c.decode(Int.self, forKey: .isReimbursable)) ?? 0
+        self.excludeFromStats = (try? c.decode(Int.self, forKey: .excludeFromStats)) ?? 0
+        self.createdBy = try? c.decodeIfPresent(String.self, forKey: .createdBy)
+        self.updatedBy = try? c.decodeIfPresent(String.self, forKey: .updatedBy)
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
     }
 }
 
@@ -419,6 +570,10 @@ struct RecurringBill: Codable, Equatable, Identifiable {
     var targetAccountId: String?
     var frequency: String
     var dayOfPeriod: Int
+    var shortMonthAdvanceDays: Int
+    var customMonths: String
+    var customWeekdays: String
+    var endDate: String?
     var nextRunAt: Int64
     var totalInstallments: Int
     var completedInstallments: Int
@@ -430,6 +585,52 @@ struct RecurringBill: Codable, Equatable, Identifiable {
     var updatedAt: Int64
     var deletedAt: Int64?
 
+    var isInstallment: Bool { frequency == "INSTALLMENT" || totalInstallments > 0 }
+    var isCompletedInstallment: Bool { totalInstallments > 0 && completedInstallments >= totalInstallments }
+    var isExpiredByEndDate: Bool {
+        guard let end = endDate?.nilIfBlank else { return false }
+        return LuminaFormat.todayYmd() > end
+    }
+
+    var scheduleRuleSummary: String {
+        var parts: [String] = []
+        switch frequency {
+        case "WEEKLY":
+            let wds = LuminaFormat.parseIntCsv(customWeekdays, min: 1, max: 7)
+            if wds.isEmpty || wds.count == 7 {
+                parts.append("每天")
+            } else {
+                let names = wds.map { LuminaFormat.weekdayShort($0) }.joined(separator: "、")
+                parts.append("每周 \(names)")
+            }
+        case "YEARLY":
+            let ms = LuminaFormat.parseIntCsv(customMonths, min: 1, max: 12)
+            if ms.isEmpty || ms.count == 12 {
+                parts.append("每年每月 \(dayOfPeriod)日")
+            } else {
+                parts.append("每年 \(ms.map(String.init).joined(separator: ","))月 \(dayOfPeriod)日")
+            }
+        case "INSTALLMENT":
+            parts.append("分期 · 每月 \(dayOfPeriod)日")
+        default:
+            let ms = LuminaFormat.parseIntCsv(customMonths, min: 1, max: 12)
+            if ms.isEmpty || ms.count == 12 {
+                parts.append("每月 \(dayOfPeriod)日")
+            } else {
+                parts.append("指定 \(ms.map(String.init).joined(separator: ","))月 \(dayOfPeriod)日")
+            }
+        }
+        if frequency != "WEEKLY" && dayOfPeriod >= 29 && shortMonthAdvanceDays > 0 {
+            parts.append("小月提前\(shortMonthAdvanceDays)天")
+        }
+        if let end = endDate?.nilIfBlank {
+            parts.append("至 \(end)")
+        } else if !isInstallment {
+            parts.append("长期")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
         case ledgerId = "ledger_id"
@@ -440,6 +641,10 @@ struct RecurringBill: Codable, Equatable, Identifiable {
         case targetAccountId = "target_account_id"
         case frequency
         case dayOfPeriod = "day_of_period"
+        case shortMonthAdvanceDays = "short_month_advance_days"
+        case customMonths = "custom_months"
+        case customWeekdays = "custom_weekdays"
+        case endDate = "end_date"
         case nextRunAt = "next_run_at"
         case totalInstallments = "total_installments"
         case completedInstallments = "completed_installments"
@@ -450,6 +655,86 @@ struct RecurringBill: Codable, Equatable, Identifiable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String,
+        ledgerId: String,
+        title: String,
+        type: String,
+        amountCents: Int64,
+        categoryId: String? = nil,
+        accountId: String,
+        targetAccountId: String? = nil,
+        frequency: String = "MONTHLY",
+        dayOfPeriod: Int = 1,
+        shortMonthAdvanceDays: Int = 0,
+        customMonths: String = "",
+        customWeekdays: String = "",
+        endDate: String? = nil,
+        nextRunAt: Int64 = Date.nowMs,
+        totalInstallments: Int = 0,
+        completedInstallments: Int = 0,
+        autoPost: Int = 1,
+        isActive: Int = 1,
+        note: String = "",
+        createdBy: String? = nil,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.title = title
+        self.type = type
+        self.amountCents = amountCents
+        self.categoryId = categoryId
+        self.accountId = accountId
+        self.targetAccountId = targetAccountId
+        self.frequency = frequency
+        self.dayOfPeriod = dayOfPeriod
+        self.shortMonthAdvanceDays = shortMonthAdvanceDays
+        self.customMonths = customMonths
+        self.customWeekdays = customWeekdays
+        self.endDate = endDate
+        self.nextRunAt = nextRunAt
+        self.totalInstallments = totalInstallments
+        self.completedInstallments = completedInstallments
+        self.autoPost = autoPost
+        self.isActive = isActive
+        self.note = note
+        self.createdBy = createdBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.ledgerId = (try? c.decode(String.self, forKey: .ledgerId)) ?? ""
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.type = (try? c.decode(String.self, forKey: .type)) ?? "EXPENSE"
+        self.amountCents = (try? c.decode(Int64.self, forKey: .amountCents)) ?? 0
+        self.categoryId = try? c.decodeIfPresent(String.self, forKey: .categoryId)
+        self.accountId = (try? c.decode(String.self, forKey: .accountId)) ?? ""
+        self.targetAccountId = try? c.decodeIfPresent(String.self, forKey: .targetAccountId)
+        self.frequency = (try? c.decode(String.self, forKey: .frequency)) ?? "MONTHLY"
+        self.dayOfPeriod = (try? c.decode(Int.self, forKey: .dayOfPeriod)) ?? 1
+        self.shortMonthAdvanceDays = (try? c.decode(Int.self, forKey: .shortMonthAdvanceDays)) ?? 0
+        self.customMonths = (try? c.decode(String.self, forKey: .customMonths)) ?? ""
+        self.customWeekdays = (try? c.decode(String.self, forKey: .customWeekdays)) ?? ""
+        self.endDate = try? c.decodeIfPresent(String.self, forKey: .endDate)
+        self.nextRunAt = (try? c.decode(Int64.self, forKey: .nextRunAt)) ?? Date.nowMs
+        self.totalInstallments = (try? c.decode(Int.self, forKey: .totalInstallments)) ?? 0
+        self.completedInstallments = (try? c.decode(Int.self, forKey: .completedInstallments)) ?? 0
+        self.autoPost = (try? c.decode(Int.self, forKey: .autoPost)) ?? 1
+        self.isActive = (try? c.decode(Int.self, forKey: .isActive)) ?? 1
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.createdBy = try? c.decodeIfPresent(String.self, forKey: .createdBy)
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
     }
 }
 
@@ -866,6 +1151,92 @@ struct TodoTask: Codable, Equatable, Identifiable {
     }
 }
 
+struct GoodItem: Codable, Equatable, Identifiable {
+    var id: String
+    var userId: String
+    var name: String
+    var brand: String
+    var channel: String
+    var shop: String
+    var priceCents: Int64
+    var category: String
+    var quantity: Int
+    var rating: Int
+    var note: String
+    var createdAt: Int64
+    var updatedAt: Int64
+    var deletedAt: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userId = "user_id"
+        case name, brand, channel, shop
+        case priceCents = "price_cents"
+        case category, quantity, rating, note
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String = "",
+        userId: String = "",
+        name: String,
+        brand: String = "",
+        channel: String = "淘宝",
+        shop: String = "",
+        priceCents: Int64 = 0,
+        category: String = "日用",
+        quantity: Int = 1,
+        rating: Int = 5,
+        note: String = "",
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.userId = userId
+        self.name = name
+        self.brand = brand
+        self.channel = channel
+        self.shop = shop
+        self.priceCents = priceCents
+        self.category = category
+        self.quantity = max(1, quantity)
+        self.rating = min(5, max(1, rating))
+        self.note = note
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.brand = (try? c.decode(String.self, forKey: .brand)) ?? ""
+        self.channel = (try? c.decode(String.self, forKey: .channel)) ?? "淘宝"
+        self.shop = (try? c.decode(String.self, forKey: .shop)) ?? ""
+        self.priceCents = (try? c.decode(Int64.self, forKey: .priceCents)) ?? 0
+        self.category = (try? c.decode(String.self, forKey: .category)) ?? "日用"
+        self.quantity = max(1, (try? c.decode(Int.self, forKey: .quantity)) ?? 1)
+        self.rating = min(5, max(1, (try? c.decode(Int.self, forKey: .rating)) ?? 5))
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
+}
+
+struct CustomDateReminder: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var note: String
+    var triggerAtMillis: Int64
+    var enabled: Bool = true
+}
+
 // MARK: - Sync & Snapshot Containers
 
 struct SyncPayload: Codable {
@@ -882,6 +1253,7 @@ struct SyncPayload: Codable {
     var expiryItems: [ExpiryItem] = []
     var timelineEvents: [TimelineEvent] = []
     var todoTasks: [TodoTask] = []
+    var goodItems: [GoodItem] = []
 
     init(
         accounts: [Account] = [],
@@ -896,7 +1268,8 @@ struct SyncPayload: Codable {
         savingsRecords: [SavingsRecord] = [],
         expiryItems: [ExpiryItem] = [],
         timelineEvents: [TimelineEvent] = [],
-        todoTasks: [TodoTask] = []
+        todoTasks: [TodoTask] = [],
+        goodItems: [GoodItem] = []
     ) {
         self.accounts = accounts
         self.categories = categories
@@ -911,6 +1284,7 @@ struct SyncPayload: Codable {
         self.expiryItems = expiryItems
         self.timelineEvents = timelineEvents
         self.todoTasks = todoTasks
+        self.goodItems = goodItems
     }
 
     init(from decoder: Decoder) throws {
@@ -928,6 +1302,7 @@ struct SyncPayload: Codable {
         expiryItems = (try? c.decode([ExpiryItem].self, forKey: .expiryItems)) ?? []
         timelineEvents = (try? c.decode([TimelineEvent].self, forKey: .timelineEvents)) ?? []
         todoTasks = (try? c.decode([TodoTask].self, forKey: .todoTasks)) ?? []
+        goodItems = (try? c.decode([GoodItem].self, forKey: .goodItems)) ?? []
     }
 }
 
@@ -945,6 +1320,7 @@ struct LedgerSnapshot: Equatable {
     var expiryItems: [ExpiryItem] = []
     var timelineEvents: [TimelineEvent] = []
     var todoTasks: [TodoTask] = []
+    var goodItems: [GoodItem] = []
 }
 
 struct DailyReminderConfig: Codable, Equatable {
@@ -1180,5 +1556,126 @@ enum LuminaFormat {
             return true
         }
         return milkTeaKeywords.contains { noteLower.contains($0) }
+    }
+
+    // MARK: Recurring Schedule Helpers (1:1 Android)
+
+    static func parseIntCsv(_ csv: String, min minVal: Int, max maxVal: Int) -> [Int] {
+        let nums = csv
+            .split(separator: ",")
+            .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { $0 >= minVal && $0 <= maxVal }
+        return Array(Set(nums)).sorted()
+    }
+
+    static func weekdayShort(_ isoDay: Int) -> String {
+        switch isoDay {
+        case 1: return "周一"
+        case 2: return "周二"
+        case 3: return "周三"
+        case 4: return "周四"
+        case 5: return "周五"
+        case 6: return "周六"
+        case 7: return "周日"
+        default: return "周\(isoDay)"
+        }
+    }
+
+    static func daysInMonth(year: Int, month: Int) -> Int {
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = 1
+        let cal = Calendar.current
+        guard let d = cal.date(from: comps), let range = cal.range(of: .day, in: .month, for: d) else { return 30 }
+        return range.count
+    }
+
+    /// Resolves day 1..31 inside a target (year, month). If the month has fewer days (28/29/30),
+    /// applies shortMonthAdvanceDays (0 = last day of month, X = X days earlier than month end).
+    static func resolveRecurringDayInMonth(year: Int, month: Int, desiredDay: Int, shortMonthAdvanceDays: Int) -> Int {
+        let maxDay = daysInMonth(year: year, month: month)
+        let clampedDesired = max(1, min(31, desiredDay))
+        if clampedDesired <= maxDay {
+            return clampedDesired
+        }
+        return max(1, maxDay - max(0, shortMonthAdvanceDays))
+    }
+
+    static func dateForYmd(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0) -> Date {
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = 0
+        return Calendar.current.date(from: comps) ?? Date()
+    }
+
+    static func computeNextRecurringRunAt(
+        frequency: String,
+        dayOfPeriod: Int,
+        shortMonthAdvanceDays: Int = 0,
+        customMonthsCsv: String = "",
+        customWeekdaysCsv: String = "",
+        endDate: String? = nil,
+        afterMs: Int64 = Date.nowMs,
+        includeStartDay: Bool = false
+    ) -> Int64 {
+        let cal = Calendar.current
+        let baseDate = Date(ms: afterMs)
+        let baseStart = cal.startOfDay(for: baseDate)
+        let startDayOffset = includeStartDay ? 0 : 1
+
+        if frequency == "WEEKLY" {
+            let allowedList = parseIntCsv(customWeekdaysCsv, min: 1, max: 7)
+            let allowedSet = allowedList.isEmpty ? Set(1...7) : Set(allowedList)
+            for offset in startDayOffset...370 {
+                if let cand = cal.date(byAdding: .day, value: offset, to: baseStart) {
+                    let wd = cal.component(.weekday, from: cand) // 1=Sun, 2=Mon..7=Sat
+                    let iso = wd == 1 ? 7 : wd - 1
+                    if allowedSet.contains(iso) {
+                        var comps = cal.dateComponents([.year, .month, .day], from: cand)
+                        comps.hour = 9
+                        comps.minute = 0
+                        return (cal.date(from: comps) ?? cand).ms
+                    }
+                }
+            }
+            return (cal.date(byAdding: .day, value: 7, to: baseStart) ?? baseDate).ms
+        }
+
+        let baseComps = cal.dateComponents([.year, .month, .day], from: baseStart)
+        let baseYear = baseComps.year ?? 2026
+        let baseMonth = baseComps.month ?? 1
+        let parsedMonths = parseIntCsv(customMonthsCsv, min: 1, max: 12)
+        let targetMonths: Set<Int>
+        if !parsedMonths.isEmpty {
+            targetMonths = Set(parsedMonths)
+        } else if frequency == "YEARLY" {
+            targetMonths = [baseMonth]
+        } else {
+            targetMonths = Set(1...12)
+        }
+
+        let thresholdDate = cal.date(byAdding: .day, value: startDayOffset, to: baseStart) ?? baseStart
+        for monthOffset in 0...48 {
+            let totalM = (baseYear * 12 + (baseMonth - 1)) + monthOffset
+            let y = totalM / 12
+            let m = (totalM % 12) + 1
+            guard targetMonths.contains(m) else { continue }
+            let d = resolveRecurringDayInMonth(
+                year: y,
+                month: m,
+                desiredDay: dayOfPeriod,
+                shortMonthAdvanceDays: shortMonthAdvanceDays
+            )
+            let candDayStart = dateForYmd(year: y, month: m, day: d, hour: 0, minute: 0)
+            if candDayStart >= thresholdDate {
+                return dateForYmd(year: y, month: m, day: d, hour: 9, minute: 0).ms
+            }
+        }
+        return (cal.date(byAdding: .month, value: 1, to: baseDate) ?? baseDate).ms
     }
 }

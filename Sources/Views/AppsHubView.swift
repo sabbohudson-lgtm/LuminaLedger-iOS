@@ -146,6 +146,25 @@ struct AppsHubView: View {
                                 emphasizePill: pendingTodoCnt > 0
                             )
                         }.buttonStyle(.plain)
+
+                        // 7. 好物清单 · 暖陶珊瑚
+                        let goodItems = store.snapshot.goodItems
+                        let fiveStarCnt = goodItems.filter { $0.rating >= 5 }.count
+                        let goodStatus = goodItems.isEmpty
+                            ? "收藏生活中高性价比与好用物品"
+                            : "共 \(goodItems.count) 件 · \(fiveStarCnt) 件五星必囤"
+                        NavigationLink { GoodItemsView() } label: {
+                            AppHubModuleCard(
+                                title: "好物清单",
+                                status: goodStatus,
+                                symbol: "sparkles",
+                                accent: Color(hex: "#D97559"),
+                                iconBg: Color(hex: "#FDECE6"),
+                                cardBg: Color(hex: "#FFF6F3"),
+                                borderColor: Color(hex: "#F9E0D7"),
+                                rightPill: goodItems.isEmpty ? "去记录" : "\(goodItems.count) 件"
+                            )
+                        }.buttonStyle(.plain)
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 108)

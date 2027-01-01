@@ -26,11 +26,15 @@ final class AppStore: ObservableObject {
     @Published var themeStyle: AppThemeStyle = .lavenderWhite
     @Published var hideAmounts: Bool = false
     @Published var hapticEnabled: Bool = true
+    @Published var autoReimburseMemoEnabled: Bool = true
     @Published var customBgPath: String? = nil
     @Published var customBgVeilAlpha: Double = 0.72
     @Published var assetCategories: [String] = PreferencesManager.defaultAssetCategories
     @Published var savingsLocations: [String] = PreferencesManager.defaultSavingsLocations
+    @Published var goodItemChannels: [String] = PreferencesManager.defaultGoodItemChannels
+    @Published var goodItemCategories: [String] = PreferencesManager.defaultGoodItemCategories
     @Published var dailyReminder: DailyReminderConfig = DailyReminderConfig()
+    @Published var customReminders: [CustomDateReminder] = []
 
     @Published var isSyncing: Bool = false
     @Published var banner: ToastBannerItem? = nil
@@ -56,11 +60,15 @@ final class AppStore: ObservableObject {
         themeStyle = AppThemeStyle.from(prefs.themeStyleRaw)
         hideAmounts = prefs.hideAmounts
         hapticEnabled = prefs.hapticEnabled
+        autoReimburseMemoEnabled = prefs.autoReimburseMemoEnabled
         customBgPath = prefs.customBgPath
         customBgVeilAlpha = prefs.customBgVeilAlpha
         assetCategories = prefs.assetCategories
         savingsLocations = prefs.savingsLocations
+        goodItemChannels = prefs.goodItemChannels
+        goodItemCategories = prefs.goodItemCategories
         dailyReminder = prefs.dailyReminder
+        customReminders = prefs.customReminders
         savedAccounts = prefs.savedAccounts
 
         let token = prefs.authToken
@@ -70,6 +78,7 @@ final class AppStore: ObservableObject {
             ledgers = db.loadLedgers()
             activeLedgerId = resolveActiveLedgerId(preferred: prefs.activeLedgerId, list: ledgers)
             reloadSnapshot()
+            processDueAutoRecurringBills()
             Task { await syncNow(forceFullPull: false, silent: true) }
             Task { await refreshFriends() }
         }
@@ -99,6 +108,7 @@ final class AppStore: ObservableObject {
 
     func onAppForeground() {
         guard isLoggedIn else { return }
+        processDueAutoRecurringBills()
         Task {
             await syncNow(forceFullPull: false, silent: true)
             await refreshFriends()
@@ -288,6 +298,11 @@ final class AppStore: ObservableObject {
         prefs.hapticEnabled = enabled
     }
 
+    func setAutoReimburseMemoEnabled(_ enabled: Bool) {
+        autoReimburseMemoEnabled = enabled
+        prefs.autoReimburseMemoEnabled = enabled
+    }
+
     func setCustomBackground(path: String?) {
         customBgPath = path
         prefs.customBgPath = path
@@ -319,15 +334,150 @@ final class AppStore: ObservableObject {
         try await api.uploadImage(token: prefs.authToken, base64: base64)
     }
 
-    // MARK: - Transactions (0.5s Pill Toast + Account Balance Sync)
+    // MARK: - Transactions (0.5s Pill Toast + Account Balance Sync + Installments + Reimburse Memo)
 
-    func saveTransaction(_ tx: LedgerTransaction) {
+    func saveTransaction(
+        _ tx: LedgerTransaction,
+        installmentCount: Int = 1,
+        installmentRepayDay: Int? = nil,
+        installmentShortMonthAdvance: Int = 0,
+        installmentStartDate: Date? = nil
+    ) {
         let now = Date.nowMs
         let isEdit = !tx.id.isEmpty
+        let lid = tx.ledgerId.isEmpty ? activeLedgerId : tx.ledgerId
+        let trimmedNote = tx.note.trimmingCharacters(in: .whitespaces)
+        let catName = tx.categoryId.flatMap { cid in snapshot.categories.first(where: { $0.id == cid })?.name } ?? tx.txType.label
+
+        // Multi-period installment creation with automatic past-period backfill
+        if !isEdit && installmentCount > 1 && tx.txType != .transfer {
+            let periods = max(2, min(60, installmentCount))
+            let startDate = installmentStartDate ?? Date(ms: tx.occurredAt)
+            let cal = Calendar.current
+            let startComps = cal.dateComponents([.year, .month, .day], from: startDate)
+            let startYear = startComps.year ?? cal.component(.year, from: Date())
+            let startMonth = startComps.month ?? cal.component(.month, from: Date())
+            let repayDay = max(1, min(31, installmentRepayDay ?? (startComps.day ?? 1)))
+
+            let todayComps = cal.dateComponents([.year, .month], from: Date())
+            let curYear = todayComps.year ?? startYear
+            let curMonth = todayComps.month ?? startMonth
+            let monthsElapsed = (curYear - startYear) * 12 + (curMonth - startMonth)
+            // Backfill past months + current month (clamped to 1...periods)
+            let toGenerate = max(1, min(periods, monthsElapsed + 1))
+
+            let ruleId = LuminaFormat.genId("rec")
+            let baseLabel = trimmedNote.isEmpty ? catName : trimmedNote
+
+            // Split amount evenly (first period absorbs remainder if not divisible) or keep per-period?
+            // Matches Android: total amount entered is split per period when >= periods, or wait:
+            // On Android QuickAdd: entered amount is the TOTAL amount, perPeriod = total / periods (remainder on first)
+            // Wait — let's check: user says "比如今天记录的520元，但用户实际上是9月开始的，12月才开始记录，那么用户相当于已经前面还了3期了，这三期账单记录到对应月份，以及当前的记录到当前月份" -> per-period amount = amountCents!
+            // Actually let's check: on Android each installment period records perPeriodCents = tx.amountCents (each period's bill amount).
+            let perPeriodCents = tx.amountCents
+            var lastGeneratedMs = tx.occurredAt
+
+            for idx in 0..<toGenerate {
+                let totalM = (startYear * 12 + (startMonth - 1)) + idx
+                let y = totalM / 12
+                let m = (totalM % 12) + 1
+                let d = LuminaFormat.resolveRecurringDayInMonth(
+                    year: y,
+                    month: m,
+                    desiredDay: repayDay,
+                    shortMonthAdvanceDays: installmentShortMonthAdvance
+                )
+                let occDate = LuminaFormat.dateForYmd(year: y, month: m, day: d, hour: 10, minute: 0)
+                let occMs = occDate.ms
+                lastGeneratedMs = occMs
+                let periodNote = baseLabel.isEmpty ? "分期第\(idx + 1)/\(periods)期" : "\(baseLabel) (第\(idx + 1)/\(periods)期)"
+                let partTx = LedgerTransaction(
+                    id: LuminaFormat.genId("tx"),
+                    ledgerId: lid,
+                    type: tx.type,
+                    amountCents: perPeriodCents,
+                    feeCents: idx == 0 ? tx.feeCents : 0,
+                    categoryId: tx.categoryId,
+                    accountId: tx.accountId,
+                    targetAccountId: nil,
+                    occurredAt: occMs,
+                    note: periodNote,
+                    recurringRuleId: ruleId,
+                    isReimbursable: tx.isReimbursable,
+                    excludeFromStats: tx.excludeFromStats,
+                    createdBy: currentUser?.id,
+                    updatedBy: currentUser?.id,
+                    createdAt: now + Int64(idx),
+                    updatedAt: now + Int64(idx),
+                    deletedAt: nil
+                )
+                db.saveTransactionWithBalance(partTx, previous: nil)
+            }
+
+            let nextTotalM = (startYear * 12 + (startMonth - 1)) + toGenerate
+            let nextY = nextTotalM / 12
+            let nextM = (nextTotalM % 12) + 1
+            let nextD = LuminaFormat.resolveRecurringDayInMonth(
+                year: nextY,
+                month: nextM,
+                desiredDay: repayDay,
+                shortMonthAdvanceDays: installmentShortMonthAdvance
+            )
+            let nextRunMs = LuminaFormat.dateForYmd(year: nextY, month: nextM, day: nextD, hour: 9, minute: 0).ms
+
+            let rule = RecurringBill(
+                id: ruleId,
+                ledgerId: lid,
+                title: "\(baseLabel)（\(periods)期分期）",
+                type: tx.type,
+                amountCents: perPeriodCents,
+                categoryId: tx.categoryId,
+                accountId: tx.accountId,
+                targetAccountId: nil,
+                frequency: "INSTALLMENT",
+                dayOfPeriod: repayDay,
+                shortMonthAdvanceDays: installmentShortMonthAdvance,
+                customMonths: "",
+                customWeekdays: "",
+                endDate: nil,
+                nextRunAt: nextRunMs,
+                totalInstallments: periods,
+                completedInstallments: toGenerate,
+                autoPost: 1,
+                isActive: toGenerate >= periods ? 0 : 1,
+                note: trimmedNote,
+                createdBy: currentUser?.id,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: nil
+            )
+            db.upsert(table: .recurringBills, id: rule.id, scopeId: rule.ledgerId, updatedAt: now, deletedAt: nil, value: rule)
+
+            if tx.reimbursable && autoReimburseMemoEnabled {
+                createReimburseMemoIfNeeded(
+                    amountCents: perPeriodCents,
+                    categoryName: catName,
+                    note: "\(baseLabel)（\(periods)期分期，已入账\(toGenerate)期）",
+                    occurredAt: lastGeneratedMs
+                )
+            }
+
+            let txYm = LuminaFormat.ym(fromMs: lastGeneratedMs)
+            if txYm != selectedMonth { selectedMonth = txYm }
+            reloadSnapshot()
+            if toGenerate > 1 {
+                showToast("已分期：补录前\(toGenerate - 1)期并记入本期（共\(toGenerate)/\(periods)期）", durationSec: 1.4)
+            } else {
+                showToast("已创建 \(periods) 期分期并记入第 1 期", durationSec: 1.0)
+            }
+            triggerBackgroundSync()
+            return
+        }
+
         let prev = isEdit ? snapshot.transactions.first(where: { $0.id == tx.id }) : nil
         let finalTx = LedgerTransaction(
             id: isEdit ? tx.id : LuminaFormat.genId("tx"),
-            ledgerId: tx.ledgerId.isEmpty ? activeLedgerId : tx.ledgerId,
+            ledgerId: lid,
             type: tx.type,
             amountCents: tx.amountCents,
             feeCents: tx.feeCents,
@@ -335,8 +485,10 @@ final class AppStore: ObservableObject {
             accountId: tx.accountId,
             targetAccountId: tx.txType == .transfer ? tx.targetAccountId : nil,
             occurredAt: tx.occurredAt,
-            note: tx.note.trimmingCharacters(in: .whitespaces),
+            note: trimmedNote,
             recurringRuleId: tx.recurringRuleId ?? prev?.recurringRuleId,
+            isReimbursable: tx.isReimbursable,
+            excludeFromStats: tx.excludeFromStats,
             createdBy: prev?.createdBy ?? currentUser?.id,
             updatedBy: currentUser?.id,
             createdAt: prev?.createdAt ?? now,
@@ -344,13 +496,57 @@ final class AppStore: ObservableObject {
             deletedAt: nil
         )
         db.saveTransactionWithBalance(finalTx, previous: prev)
+
+        // Auto-create "待报销" memo when marked reimbursable
+        let newlyReimbursable = finalTx.reimbursable && (!isEdit || prev?.reimbursable != true)
+        if newlyReimbursable && autoReimburseMemoEnabled {
+            createReimburseMemoIfNeeded(
+                amountCents: finalTx.amountCents,
+                categoryName: catName,
+                note: finalTx.note,
+                occurredAt: finalTx.occurredAt
+            )
+        }
+
         let txYm = LuminaFormat.ym(fromMs: finalTx.occurredAt)
         if txYm != selectedMonth {
             selectedMonth = txYm
         }
         reloadSnapshot()
-        showToast(isEdit ? "账单已更新" : "已记一笔", durationSec: 0.5)
+        if finalTx.excluded {
+            showToast(isEdit ? "账单已更新（不入账）" : "已记录（不入账）", durationSec: 0.7)
+        } else {
+            showToast(isEdit ? "账单已更新" : "已记一笔", durationSec: 0.5)
+        }
         triggerBackgroundSync()
+    }
+
+    private func createReimburseMemoIfNeeded(amountCents: Int64, categoryName: String, note: String, occurredAt: Int64) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        let dateStr = LuminaFormat.dotDateHour(fromMs: occurredAt)
+        let amountStr = LuminaFormat.yuan(amountCents)
+        let title = "待报销 · \(categoryName) \(amountStr)"
+        var lines = [
+            "金额：\(amountStr)",
+            "分类：\(categoryName)",
+            "时间：\(dateStr)"
+        ]
+        if !note.isEmpty { lines.append("备注：\(note)") }
+        let memo = MemoItem(
+            id: LuminaFormat.genId("memo"),
+            userId: uid,
+            title: title,
+            content: lines.joined(separator: "\n"),
+            tag: "待报销",
+            colorHex: "#FFF8EC",
+            isPinned: 0,
+            reminderAt: nil,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: nil
+        )
+        db.upsert(table: .memos, id: memo.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: memo)
     }
 
     func deleteTransaction(_ id: String) {
@@ -451,6 +647,17 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !bill.id.isEmpty
         let prev = isEdit ? snapshot.recurringBills.first(where: { $0.id == bill.id }) : nil
+        let computedNext = LuminaFormat.computeNextRecurringRunAt(
+            frequency: bill.frequency,
+            dayOfPeriod: bill.dayOfPeriod,
+            shortMonthAdvanceDays: bill.shortMonthAdvanceDays,
+            customMonthsCsv: bill.customMonths,
+            customWeekdaysCsv: bill.customWeekdays,
+            endDate: bill.endDate,
+            afterMs: now,
+            includeStartDay: true
+        )
+        let finalNextRunAt = bill.nextRunAt > 0 ? bill.nextRunAt : computedNext
         let row = RecurringBill(
             id: isEdit ? bill.id : LuminaFormat.genId("rec"),
             ledgerId: activeLedgerId,
@@ -461,8 +668,12 @@ final class AppStore: ObservableObject {
             accountId: bill.accountId,
             targetAccountId: bill.targetAccountId,
             frequency: bill.frequency,
-            dayOfPeriod: bill.dayOfPeriod,
-            nextRunAt: bill.nextRunAt > 0 ? bill.nextRunAt : now,
+            dayOfPeriod: max(1, min(31, bill.dayOfPeriod)),
+            shortMonthAdvanceDays: max(0, min(10, bill.shortMonthAdvanceDays)),
+            customMonths: bill.customMonths.trimmingCharacters(in: .whitespaces),
+            customWeekdays: bill.customWeekdays.trimmingCharacters(in: .whitespaces),
+            endDate: bill.endDate?.nilIfBlank,
+            nextRunAt: finalNextRunAt,
             totalInstallments: bill.totalInstallments,
             completedInstallments: bill.completedInstallments,
             autoPost: bill.autoPost,
@@ -480,7 +691,17 @@ final class AppStore: ObservableObject {
     }
 
     func executeRecurringBill(_ bill: RecurringBill) {
+        if bill.isCompletedInstallment {
+            showToast("该分期账单已全部还清", isError: false, durationSec: 1.2)
+            return
+        }
+        if bill.isExpiredByEndDate {
+            showToast("该周期账单已超过截止日期", isError: true, durationSec: 1.4)
+            return
+        }
         let now = Date.nowMs
+        let periodLabel = bill.totalInstallments > 0 ? " (第\(bill.completedInstallments + 1)/\(bill.totalInstallments)期)" : ""
+        let noteText = (bill.note.isEmpty ? bill.title : "\(bill.title) · \(bill.note)") + periodLabel
         saveTransaction(
             LedgerTransaction(
                 id: "",
@@ -492,7 +713,7 @@ final class AppStore: ObservableObject {
                 accountId: bill.accountId,
                 targetAccountId: bill.targetAccountId,
                 occurredAt: now,
-                note: bill.note.isEmpty ? bill.title : "\(bill.title) · \(bill.note)",
+                note: noteText,
                 recurringRuleId: bill.id,
                 createdBy: currentUser?.id,
                 updatedBy: currentUser?.id,
@@ -502,20 +723,95 @@ final class AppStore: ObservableObject {
             )
         )
         var next = bill
-        let cal = Calendar.current
-        let base = Date(ms: bill.nextRunAt > 0 ? bill.nextRunAt : now)
-        let nextDate: Date
-        switch bill.frequency {
-        case "WEEKLY": nextDate = cal.date(byAdding: .day, value: 7, to: base) ?? base
-        case "YEARLY": nextDate = cal.date(byAdding: .year, value: 1, to: base) ?? base
-        default: nextDate = cal.date(byAdding: .month, value: 1, to: base) ?? base
-        }
+        let baseMs = max(bill.nextRunAt, now)
+        let nextMs = LuminaFormat.computeNextRecurringRunAt(
+            frequency: bill.frequency,
+            dayOfPeriod: bill.dayOfPeriod,
+            shortMonthAdvanceDays: bill.shortMonthAdvanceDays,
+            customMonthsCsv: bill.customMonths,
+            customWeekdaysCsv: bill.customWeekdays,
+            endDate: bill.endDate,
+            afterMs: baseMs,
+            includeStartDay: false
+        )
         next.completedInstallments += 1
-        next.nextRunAt = nextDate.ms
+        next.nextRunAt = nextMs
+        if next.isCompletedInstallment {
+            next.isActive = 0
+        } else if let end = next.endDate?.nilIfBlank, LuminaFormat.ymd(fromMs: nextMs) > end {
+            next.isActive = 0
+        }
         next.updatedAt = now
         db.upsert(table: .recurringBills, id: next.id, scopeId: next.ledgerId, updatedAt: now, deletedAt: nil, value: next)
         reloadSnapshot()
         triggerBackgroundSync()
+    }
+
+    func processDueAutoRecurringBills() {
+        guard isLoggedIn, !activeLedgerId.isEmpty else { return }
+        let now = Date.nowMs
+        let todayYmd = LuminaFormat.todayYmd()
+        var postedAny = false
+
+        for bill in snapshot.recurringBills {
+            guard bill.isActive == 1, bill.autoPost == 1, !bill.isCompletedInstallment else { continue }
+            var current = bill
+            var guardCount = 0
+            while current.isActive == 1 && !current.isCompletedInstallment && current.nextRunAt <= now && guardCount < 24 {
+                let runYmd = LuminaFormat.ymd(fromMs: current.nextRunAt)
+                if let end = current.endDate?.nilIfBlank, runYmd > end {
+                    current.isActive = 0
+                    current.updatedAt = now
+                    db.upsert(table: .recurringBills, id: current.id, scopeId: current.ledgerId, updatedAt: now, deletedAt: nil, value: current)
+                    postedAny = true
+                    break
+                }
+                let periodLabel = current.totalInstallments > 0 ? " (第\(current.completedInstallments + 1)/\(current.totalInstallments)期)" : ""
+                let noteText = (current.note.isEmpty ? current.title : "\(current.title) · \(current.note)") + periodLabel
+                let tx = LedgerTransaction(
+                    id: LuminaFormat.genId("tx"),
+                    ledgerId: current.ledgerId,
+                    type: current.type,
+                    amountCents: current.amountCents,
+                    feeCents: 0,
+                    categoryId: current.categoryId,
+                    accountId: current.accountId,
+                    targetAccountId: current.targetAccountId,
+                    occurredAt: current.nextRunAt,
+                    note: noteText,
+                    recurringRuleId: current.id,
+                    createdBy: currentUser?.id,
+                    updatedBy: currentUser?.id,
+                    createdAt: now + Int64(guardCount),
+                    updatedAt: now + Int64(guardCount),
+                    deletedAt: nil
+                )
+                db.saveTransactionWithBalance(tx, previous: nil)
+                let nextMs = LuminaFormat.computeNextRecurringRunAt(
+                    frequency: current.frequency,
+                    dayOfPeriod: current.dayOfPeriod,
+                    shortMonthAdvanceDays: current.shortMonthAdvanceDays,
+                    customMonthsCsv: current.customMonths,
+                    customWeekdaysCsv: current.customWeekdays,
+                    endDate: current.endDate,
+                    afterMs: current.nextRunAt,
+                    includeStartDay: false
+                )
+                current.completedInstallments += 1
+                current.nextRunAt = nextMs
+                if current.isCompletedInstallment || (current.endDate?.nilIfBlank != nil && (LuminaFormat.ymd(fromMs: nextMs) > (current.endDate ?? "") || todayYmd > (current.endDate ?? ""))) {
+                    current.isActive = 0
+                }
+                current.updatedAt = now
+                db.upsert(table: .recurringBills, id: current.id, scopeId: current.ledgerId, updatedAt: now, deletedAt: nil, value: current)
+                postedAny = true
+                guardCount += 1
+            }
+        }
+        if postedAny {
+            reloadSnapshot()
+            triggerBackgroundSync()
+        }
     }
 
     func deleteRecurringBill(_ id: String) {
@@ -904,6 +1200,56 @@ final class AppStore: ObservableObject {
         triggerBackgroundSync()
     }
 
+    // MARK: - Good Items (好物清单)
+
+    func saveGoodItem(_ item: GoodItem) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        let isEdit = !item.id.isEmpty
+        let prev = isEdit ? snapshot.goodItems.first(where: { $0.id == item.id }) : nil
+        let row = GoodItem(
+            id: isEdit ? item.id : LuminaFormat.genId("good"),
+            userId: uid,
+            name: item.name.trimmingCharacters(in: .whitespaces),
+            brand: item.brand.trimmingCharacters(in: .whitespaces),
+            channel: item.channel.trimmingCharacters(in: .whitespaces).isEmpty ? "其他" : item.channel.trimmingCharacters(in: .whitespaces),
+            shop: item.shop.trimmingCharacters(in: .whitespaces),
+            priceCents: max(0, item.priceCents),
+            category: item.category.trimmingCharacters(in: .whitespaces).isEmpty ? "其他" : item.category.trimmingCharacters(in: .whitespaces),
+            quantity: max(1, item.quantity),
+            rating: min(5, max(1, item.rating)),
+            note: item.note.trimmingCharacters(in: .whitespaces),
+            createdAt: prev?.createdAt ?? now,
+            updatedAt: now,
+            deletedAt: nil
+        )
+        db.upsert(table: .goodItems, id: row.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: row)
+        reloadSnapshot()
+        showToast(isEdit ? "好物已更新" : "已添加至好物清单", durationSec: 0.7)
+        triggerBackgroundSync()
+    }
+
+    func deleteGoodItem(_ id: String) {
+        guard var target = snapshot.goodItems.first(where: { $0.id == id }) else { return }
+        let now = Date.nowMs
+        target.deletedAt = now
+        target.updatedAt = now
+        db.upsert(table: .goodItems, id: target.id, scopeId: target.userId, updatedAt: now, deletedAt: now, value: target)
+        reloadSnapshot()
+        showToast("已删除该好物")
+        triggerBackgroundSync()
+    }
+
+    func saveGoodItemChannels(_ list: [String]) {
+        prefs.goodItemChannels = list
+        goodItemChannels = prefs.goodItemChannels
+    }
+
+    func saveGoodItemCategories(_ list: [String]) {
+        prefs.goodItemCategories = list
+        goodItemCategories = prefs.goodItemCategories
+    }
+
     // MARK: - Friends & Multi-Ledgers
 
     func refreshFriends() async {
@@ -948,10 +1294,25 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func createLedger(name: String, description: String, isShared: Bool, colorHex: String) async {
+    func createLedger(
+        name: String,
+        description: String,
+        isShared: Bool,
+        colorHex: String,
+        ledgerType: String = "DAILY",
+        displayMode: String = "MONTHLY"
+    ) async {
         do {
-            let res = try await api.createLedger(token: prefs.authToken, name: name, description: description, isShared: isShared, colorHex: colorHex)
-            if let list = res.ledgers {
+            let res = try await api.createLedger(
+                token: prefs.authToken,
+                name: name,
+                description: description,
+                isShared: isShared,
+                colorHex: colorHex,
+                ledgerType: ledgerType,
+                displayMode: displayMode
+            )
+            if let list = res.ledgers, !list.isEmpty {
                 db.replaceLedgers(list)
                 ledgers = list
             }
@@ -966,10 +1327,25 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func renameLedger(ledgerId: String, name: String, description: String) async {
+    func renameLedger(
+        ledgerId: String,
+        name: String,
+        description: String,
+        ledgerType: String? = nil,
+        displayMode: String? = nil,
+        colorHex: String? = nil
+    ) async {
         do {
-            let res = try await api.updateLedger(token: prefs.authToken, ledgerId: ledgerId, name: name, description: description)
-            if let list = res.ledgers {
+            let res = try await api.updateLedger(
+                token: prefs.authToken,
+                ledgerId: ledgerId,
+                name: name,
+                description: description,
+                ledgerType: ledgerType,
+                displayMode: displayMode,
+                colorHex: colorHex
+            )
+            if let list = res.ledgers, !list.isEmpty {
                 db.replaceLedgers(list)
                 ledgers = list
             }
@@ -979,10 +1355,22 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func toggleLedgerDisplayMode(_ ledger: LedgerBook) async {
+        let nextMode: LedgerDisplayMode = ledger.isAllTimeDisplay ? .monthly : .allTime
+        await renameLedger(
+            ledgerId: ledger.id,
+            name: ledger.name,
+            description: ledger.description,
+            ledgerType: ledger.ledgerType,
+            displayMode: nextMode.rawValue,
+            colorHex: ledger.colorHex
+        )
+    }
+
     func deleteLedger(_ ledgerId: String) async {
         do {
             let res = try await api.deleteLedger(token: prefs.authToken, ledgerId: ledgerId)
-            if let list = res.ledgers {
+            if let list = res.ledgers, !list.isEmpty {
                 db.replaceLedgers(list)
                 ledgers = list
                 activeLedgerId = resolveActiveLedgerId(preferred: activeLedgerId, list: list)
@@ -1021,7 +1409,39 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Local iOS Notifications (Daily + Anniversary + Memo)
+    // MARK: - Local iOS Notifications (Daily + Anniversary + Memo + Custom Date)
+
+    func saveCustomReminder(_ item: CustomDateReminder) {
+        var list = customReminders
+        let finalItem = CustomDateReminder(
+            id: item.id.isEmpty ? LuminaFormat.genId("crm") : item.id,
+            title: item.title.trimmingCharacters(in: .whitespaces).isEmpty ? "自定义提醒" : item.title.trimmingCharacters(in: .whitespaces),
+            note: item.note.trimmingCharacters(in: .whitespaces),
+            triggerAtMillis: item.triggerAtMillis,
+            enabled: item.enabled
+        )
+        list.removeAll { $0.id == finalItem.id }
+        list.append(finalItem)
+        prefs.customReminders = list
+        customReminders = prefs.customReminders
+        syncAllLocalReminders()
+        showToast("已设置自定义提醒")
+    }
+
+    func toggleCustomReminder(_ item: CustomDateReminder) {
+        var updated = item
+        updated.enabled.toggle()
+        saveCustomReminder(updated)
+    }
+
+    func deleteCustomReminder(_ id: String) {
+        var list = customReminders
+        list.removeAll { $0.id == id }
+        prefs.customReminders = list
+        customReminders = prefs.customReminders
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["custom_\(id)"])
+        showToast("已删除自定义提醒")
+    }
 
     func updateDailyReminder(_ cfg: DailyReminderConfig) {
         dailyReminder = cfg
@@ -1063,23 +1483,55 @@ final class AppStore: ObservableObject {
     func syncAllLocalReminders() {
         let center = UNUserNotificationCenter.current()
         let nowMs = Date.nowMs
-        for ann in snapshot.anniversaries {
-            let reqId = "ann_\(ann.id)"
-            center.removePendingNotificationRequests(withIdentifiers: [reqId])
-            if let rem = ann.reminderAt, rem > nowMs {
-                scheduleOneShotNotification(id: reqId, title: "纪念日提醒 · \(ann.title)", body: ann.note.isEmpty ? "重要日子即将到来" : ann.note, atMs: rem)
+        let anns = snapshot.anniversaries
+        let memos = snapshot.memos
+        let customs = customReminders
+
+        let hasAnyFuture =
+            anns.contains { ($0.reminderAt ?? 0) > nowMs } ||
+            memos.contains { ($0.reminderAt ?? 0) > nowMs } ||
+            customs.contains { $0.enabled && $0.triggerAtMillis > nowMs }
+
+        let scheduleAll: () -> Void = {
+            for ann in anns {
+                let reqId = "ann_\(ann.id)"
+                center.removePendingNotificationRequests(withIdentifiers: [reqId])
+                if let rem = ann.reminderAt, rem > nowMs {
+                    Self.scheduleOneShotNotification(id: reqId, title: "纪念日提醒 · \(ann.title)", body: ann.note.isEmpty ? "重要日子即将到来" : ann.note, atMs: rem)
+                }
+            }
+            for memo in memos {
+                let reqId = "memo_\(memo.id)"
+                center.removePendingNotificationRequests(withIdentifiers: [reqId])
+                if let rem = memo.reminderAt, rem > nowMs {
+                    Self.scheduleOneShotNotification(id: reqId, title: "备忘录提醒 · \(memo.title.isEmpty ? memo.tag : memo.title)", body: memo.content.isEmpty ? "记得查看这条备忘录" : memo.content, atMs: rem)
+                }
+            }
+            for crm in customs {
+                let reqId = "custom_\(crm.id)"
+                center.removePendingNotificationRequests(withIdentifiers: [reqId])
+                if crm.enabled && crm.triggerAtMillis > nowMs {
+                    Self.scheduleOneShotNotification(id: reqId, title: "提醒 · \(crm.title)", body: crm.note.isEmpty ? "您设置的自定义日期提醒到点了" : crm.note, atMs: crm.triggerAtMillis)
+                }
             }
         }
-        for memo in snapshot.memos {
-            let reqId = "memo_\(memo.id)"
-            center.removePendingNotificationRequests(withIdentifiers: [reqId])
-            if let rem = memo.reminderAt, rem > nowMs {
-                scheduleOneShotNotification(id: reqId, title: "备忘录提醒 · \(memo.title.isEmpty ? memo.tag : memo.title)", body: memo.content.isEmpty ? "记得查看这条备忘录" : memo.content, atMs: rem)
+
+        if hasAnyFuture {
+            center.getNotificationSettings { settings in
+                if settings.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                        if granted { scheduleAll() }
+                    }
+                } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                    scheduleAll()
+                }
             }
+        } else {
+            scheduleAll()
         }
     }
 
-    private func scheduleOneShotNotification(id: String, title: String, body: String, atMs: Int64) {
+    nonisolated private static func scheduleOneShotNotification(id: String, title: String, body: String, atMs: Int64) {
         let center = UNUserNotificationCenter.current()
         let content = UNMutableNotificationContent()
         content.title = title

@@ -18,6 +18,7 @@ struct BillStatisticsView: View {
 
     private var periodTxs: [LedgerTransaction] {
         store.snapshot.transactions.filter { tx in
+            guard !tx.excluded else { return false }
             let ym = LuminaFormat.ym(fromMs: tx.occurredAt)
             return isYearMode ? ym.hasPrefix("\(targetYear)-") : ym == targetYm
         }
@@ -175,7 +176,7 @@ struct BillCalendarView: View {
 
     var body: some View {
         let p = store.themeStyle.palette
-        let mtSpend = milkTeaMonthTxs.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let mtSpend = milkTeaMonthTxs.filter { !$0.excluded }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
 
         NavigationStack {
             LuminaBackdrop {
@@ -259,15 +260,25 @@ struct BillCalendarView: View {
                                             HStack(spacing: 10) {
                                                 CategoryIconBadge(iconKey: isMilkTea ? "local_cafe" : (cat?.iconKey ?? "settings"), color: isMilkTea ? milkTeaAccent : p.primary, size: 36)
                                                 VStack(alignment: .leading, spacing: 2) {
-                                                    Text(isMilkTea ? (tx.note.isEmpty ? (cat?.name ?? "奶茶") : tx.note) : (tx.note.isEmpty ? (cat?.name ?? tx.txType.label) : "\(cat?.name ?? tx.txType.label) · \(tx.note)"))
-                                                        .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary).lineLimit(2)
+                                                    HStack(spacing: 4) {
+                                                        Text(isMilkTea ? (tx.note.isEmpty ? (cat?.name ?? "奶茶") : tx.note) : (tx.note.isEmpty ? (cat?.name ?? tx.txType.label) : "\(cat?.name ?? tx.txType.label) · \(tx.note)"))
+                                                            .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary).lineLimit(2)
+                                                        if tx.excluded {
+                                                            Text("不入账").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#64748B"))
+                                                                .padding(.horizontal, 5).padding(.vertical, 1).background(Color(hex: "#F1F5F9")).clipShape(Capsule())
+                                                        }
+                                                        if tx.reimbursable {
+                                                            Text("待报销").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#D97706"))
+                                                                .padding(.horizontal, 5).padding(.vertical, 1).background(Color(hex: "#FEF3C7")).clipShape(Capsule())
+                                                        }
+                                                    }
                                                     Text(LuminaFormat.dotDateHour(fromMs: tx.occurredAt))
                                                         .font(.system(size: 11).monospacedDigit()).foregroundColor(p.textMuted)
                                                 }
                                                 Spacer()
                                                 Text(LuminaFormat.yuan(tx.amountCents, hidden: store.hideAmounts))
                                                     .font(.system(size: 14.5, weight: .bold).monospacedDigit())
-                                                    .foregroundColor(tx.txType == .income ? p.income : p.textPrimary)
+                                                    .foregroundColor(tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : p.textPrimary))
                                             }
                                             .padding(.vertical, 4)
                                         }.buttonStyle(.plain)
@@ -353,7 +364,7 @@ struct BillCalendarView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(hasCup && !selected ? milkTeaBorder : .clear, lineWidth: 0.8))
             }.buttonStyle(.plain)
         } else {
-            let dayTxs = monthTxs.filter { LuminaFormat.ymd(fromMs: $0.occurredAt) == dateKey }
+            let dayTxs = monthTxs.filter { !$0.excluded && LuminaFormat.ymd(fromMs: $0.occurredAt) == dateKey }
             let exp = dayTxs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
             let inc = dayTxs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
             Button { selectedDay = dateKey } label: {
@@ -555,6 +566,9 @@ struct LedgersAndFriendsView: View {
     @State private var editingLedger: LedgerBook? = nil
     @State private var ledgerName = ""
     @State private var ledgerDesc = ""
+    @State private var ledgerType: LedgerType = .daily
+    @State private var ledgerDisplayMode: LedgerDisplayMode = .monthly
+    @State private var ledgerColorHex = "#7B7AF7"
     @State private var sharingLedger: LedgerBook? = nil
     @State private var friendUsername = ""
 
@@ -572,13 +586,22 @@ struct LedgersAndFriendsView: View {
                         ForEach(store.ledgers) { l in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
+                                    Circle().fill(Color(hex: l.colorHex)).frame(width: 10, height: 10)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 5) {
                                             Text(l.name).font(.system(size: 16, weight: .bold))
                                             if l.id == store.activeLedgerId {
                                                 Text("当前").font(.caption2).foregroundColor(p.primary)
                                                     .padding(.horizontal, 6).padding(.vertical, 2).background(p.primarySoft).clipShape(Capsule())
                                             }
+                                            Text(l.ledgerTypeEnum.shortLabel)
+                                                .font(.caption2).foregroundColor(Color(hex: l.colorHex))
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Color(hex: l.colorHex).opacity(0.14)).clipShape(Capsule())
+                                            Text(l.displayModeEnum.shortLabel)
+                                                .font(.caption2).foregroundColor(l.isAllTimeDisplay ? Color(hex: "#D97706") : p.primary)
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(l.isAllTimeDisplay ? Color(hex: "#FEF3C7") : p.primarySoft).clipShape(Capsule())
                                             if l.isShared {
                                                 Text("共享").font(.caption2).foregroundColor(p.income)
                                                     .padding(.horizontal, 6).padding(.vertical, 2).background(p.incomeSoft).clipShape(Capsule())
@@ -596,12 +619,23 @@ struct LedgersAndFriendsView: View {
                                 }
 
                                 if l.ownerId == store.currentUser?.id {
-                                    HStack(spacing: 16) {
+                                    HStack(spacing: 14) {
                                         Button("共享给好友") { sharingLedger = l }
                                             .buttonStyle(.borderless)
                                             .font(.caption).foregroundColor(p.primary)
-                                        Button("重命名") {
-                                            editingLedger = l; ledgerName = l.name; ledgerDesc = l.description; showNewLedger = true
+                                        Button(l.isAllTimeDisplay ? "切按月" : "切汇总") {
+                                            Task { await store.toggleLedgerDisplayMode(l) }
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .font(.caption).foregroundColor(Color(hex: "#D97706"))
+                                        Button("编辑") {
+                                            editingLedger = l
+                                            ledgerName = l.name
+                                            ledgerDesc = l.description
+                                            ledgerType = l.ledgerTypeEnum
+                                            ledgerDisplayMode = l.displayModeEnum
+                                            ledgerColorHex = l.colorHex
+                                            showNewLedger = true
                                         }
                                         .buttonStyle(.borderless)
                                         .font(.caption).foregroundColor(.secondary)
@@ -677,7 +711,15 @@ struct LedgersAndFriendsView: View {
                 ToolbarItem(placement: .topBarLeading) { Button("返回") { dismiss() } }
                 if tab == 0 {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("+ 新建") { editingLedger = nil; ledgerName = ""; ledgerDesc = ""; showNewLedger = true }
+                        Button("+ 新建") {
+                            editingLedger = nil
+                            ledgerName = ""
+                            ledgerDesc = ""
+                            ledgerType = .daily
+                            ledgerDisplayMode = .monthly
+                            ledgerColorHex = LedgerType.daily.defaultColorHex
+                            showNewLedger = true
+                        }
                     }
                 }
             }
@@ -685,20 +727,73 @@ struct LedgersAndFriendsView: View {
                 tab = initialTab
                 Task { await store.refreshFriends() }
             }
-            .alert(editingLedger != nil ? "重命名账本" : "新建账本", isPresented: $showNewLedger) {
-                TextField("账本名称", text: $ledgerName)
-                TextField("描述（选填）", text: $ledgerDesc)
-                Button("取消", role: .cancel) {}
-                Button("保存") {
-                    guard !ledgerName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                    Task {
-                        if let e = editingLedger {
-                            await store.renameLedger(ledgerId: e.id, name: ledgerName, description: ledgerDesc)
-                        } else {
-                            await store.createLedger(name: ledgerName, description: ledgerDesc, isShared: false, colorHex: "#7B7AF7")
+            .sheet(isPresented: $showNewLedger) {
+                NavigationStack {
+                    Form {
+                        Section("基本信息") {
+                            TextField("账本名称（如 欠款记录、日本旅行）", text: $ledgerName)
+                            TextField("描述（选填）", text: $ledgerDesc)
+                        }
+                        Section("账本类型") {
+                            Picker("类型", selection: $ledgerType) {
+                                ForEach(LedgerType.allCases, id: \.self) { t in
+                                    Text(t.label).tag(t)
+                                }
+                            }
+                            .onChange(of: ledgerType) { newType in
+                                if editingLedger == nil {
+                                    ledgerDisplayMode = newType.defaultDisplayMode
+                                    ledgerColorHex = newType.defaultColorHex
+                                }
+                            }
+                        }
+                        Section("统计显示方式") {
+                            Picker("展示模式", selection: $ledgerDisplayMode) {
+                                ForEach(LedgerDisplayMode.allCases, id: \.self) { m in
+                                    Text(m.label).tag(m)
+                                }
+                            }.pickerStyle(.segmented)
+                            Text(ledgerDisplayMode == .allTime
+                                 ? "全部汇总显示：不按月份拆开，所有记录统一汇总展示（适合欠款往来、旅行或项目账本）。"
+                                 : "按月分别显示：按自然月统计收支与预算（适合日常开销账本）。")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .navigationTitle(editingLedger != nil ? "编辑账本" : "新建账本")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) { Button("取消") { showNewLedger = false } }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("保存") {
+                                let cleanName = ledgerName.trimmingCharacters(in: .whitespaces)
+                                guard !cleanName.isEmpty else { return }
+                                showNewLedger = false
+                                Task {
+                                    if let e = editingLedger {
+                                        await store.renameLedger(
+                                            ledgerId: e.id,
+                                            name: cleanName,
+                                            description: ledgerDesc,
+                                            ledgerType: ledgerType.rawValue,
+                                            displayMode: ledgerDisplayMode.rawValue,
+                                            colorHex: ledgerColorHex
+                                        )
+                                    } else {
+                                        await store.createLedger(
+                                            name: cleanName,
+                                            description: ledgerDesc,
+                                            isShared: false,
+                                            colorHex: ledgerColorHex,
+                                            ledgerType: ledgerType.rawValue,
+                                            displayMode: ledgerDisplayMode.rawValue
+                                        )
+                                    }
+                                }
+                            }.fontWeight(.bold)
                         }
                     }
                 }
+                .presentationDetents([.medium, .large])
             }
             .sheet(item: $sharingLedger) { ldg in
                 NavigationStack {
