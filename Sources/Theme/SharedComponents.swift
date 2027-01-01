@@ -261,69 +261,104 @@ struct LiquidWaveBudgetGauge: View {
     let accent: Color
     var size: CGFloat = 152
 
+    private var waveColor: Color {
+        isOverBudget ? Color(hex: "#DC6E79") : accent
+    }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate * 2.2
-            let waveColor = isOverBudget ? Color(hex: "#DC6E79") : accent
-            ZStack {
-                Canvas { ctx, s in
-                    let rect = CGRect(origin: .zero, size: s)
-                    let circle = Path(ellipseIn: rect.insetBy(dx: 3, dy: 3))
-
-                    ctx.fill(circle, with: .color(waveColor.opacity(0.08)))
-                    ctx.clip(to: circle)
-
-                    let fillLevel = min(max(remainingRatio, 0.08), 0.94)
-                    let waterY = s.height * (1.0 - fillLevel)
-
-                    // Back wave
-                    var back = Path()
-                    back.move(to: CGPoint(x: 0, y: s.height))
-                    for x in stride(from: 0.0, through: Double(s.width), by: 3.0) {
-                        let y = waterY + sin((x / Double(s.width)) * .pi * 2.0 + t * 0.8 + 1.4) * 5.0
-                        back.addLine(to: CGPoint(x: x, y: y))
-                    }
-                    back.addLine(to: CGPoint(x: s.width, y: s.height))
-                    back.closeSubpath()
-                    ctx.fill(back, with: .color(waveColor.opacity(0.24)))
-
-                    // Front wave
-                    var front = Path()
-                    front.move(to: CGPoint(x: 0, y: s.height))
-                    for x in stride(from: 0.0, through: Double(s.width), by: 3.0) {
-                        let y = waterY + sin((x / Double(s.width)) * .pi * 2.1 + t) * 5.5
-                        front.addLine(to: CGPoint(x: x, y: y))
-                    }
-                    front.addLine(to: CGPoint(x: s.width, y: s.height))
-                    front.closeSubpath()
-                    ctx.fill(
-                        front,
-                        with: .linearGradient(
-                            Gradient(colors: [waveColor.opacity(0.45), waveColor.opacity(0.75)]),
-                            startPoint: CGPoint(x: 0, y: waterY),
-                            endPoint: CGPoint(x: 0, y: s.height)
-                        )
-                    )
-                }
-                .overlay(
-                    Circle()
-                        .stroke(waveColor.opacity(0.28), lineWidth: 2)
-                        .padding(2)
-                )
-
-                VStack(spacing: 4) {
-                    Text(centerTitle)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(remainingRatio > 0.52 ? .white.opacity(0.92) : Color(hex: "#5A6078"))
-                    Text(centerAmount)
-                        .font(.system(size: 17, weight: .bold).monospacedDigit())
-                        .foregroundColor(remainingRatio > 0.45 ? .white : Color(hex: "#1F2237"))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                .padding(.horizontal, 12)
-            }
-            .frame(width: size, height: size)
+            let phase: Double = timeline.date.timeIntervalSinceReferenceDate * 2.2
+            gaugeContent(phase: phase)
         }
+    }
+
+    private func gaugeContent(phase: Double) -> some View {
+        ZStack {
+            Canvas { ctx, canvasSize in
+                drawGauge(ctx: &ctx, canvasSize: canvasSize, phase: phase)
+            }
+            .overlay(
+                Circle()
+                    .stroke(waveColor.opacity(0.28), lineWidth: 2)
+                    .padding(2)
+            )
+            centerLabels
+        }
+        .frame(width: size, height: size)
+    }
+
+    private var centerLabels: some View {
+        VStack(spacing: 4) {
+            Text(centerTitle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(remainingRatio > 0.52 ? .white.opacity(0.92) : Color(hex: "#5A6078"))
+            Text(centerAmount)
+                .font(.system(size: 17, weight: .bold).monospacedDigit())
+                .foregroundColor(remainingRatio > 0.45 ? .white : Color(hex: "#1F2237"))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func drawGauge(ctx: inout GraphicsContext, canvasSize: CGSize, phase: Double) {
+        let rect = CGRect(origin: .zero, size: canvasSize)
+        let circle = Path(ellipseIn: rect.insetBy(dx: 3, dy: 3))
+
+        ctx.fill(circle, with: .color(waveColor.opacity(0.08)))
+        ctx.clip(to: circle)
+
+        let fillLevel: Double = min(max(remainingRatio, 0.08), 0.94)
+        let heightD: Double = Double(canvasSize.height)
+        let waterY: Double = heightD * (1.0 - fillLevel)
+
+        let back = makeWavePath(
+            canvasSize: canvasSize,
+            waterY: waterY,
+            phase: phase * 0.8 + 1.4,
+            frequency: 2.0,
+            amplitude: 5.0
+        )
+        ctx.fill(back, with: .color(waveColor.opacity(0.24)))
+
+        let front = makeWavePath(
+            canvasSize: canvasSize,
+            waterY: waterY,
+            phase: phase,
+            frequency: 2.1,
+            amplitude: 5.5
+        )
+        let gradient = Gradient(colors: [waveColor.opacity(0.45), waveColor.opacity(0.75)])
+        ctx.fill(
+            front,
+            with: .linearGradient(
+                gradient,
+                startPoint: CGPoint(x: 0, y: CGFloat(waterY)),
+                endPoint: CGPoint(x: 0, y: canvasSize.height)
+            )
+        )
+    }
+
+    private func makeWavePath(
+        canvasSize: CGSize,
+        waterY: Double,
+        phase: Double,
+        frequency: Double,
+        amplitude: Double
+    ) -> Path {
+        let widthD: Double = max(1.0, Double(canvasSize.width))
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: canvasSize.height))
+        var x: Double = 0.0
+        while x <= widthD {
+            let progress: Double = x / widthD
+            let angle: Double = progress * Double.pi * frequency + phase
+            let y: Double = waterY + sin(angle) * amplitude
+            path.addLine(to: CGPoint(x: CGFloat(x), y: CGFloat(y)))
+            x += 3.0
+        }
+        path.addLine(to: CGPoint(x: canvasSize.width, y: canvasSize.height))
+        path.closeSubpath()
+        return path
     }
 }
