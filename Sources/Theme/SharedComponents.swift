@@ -366,8 +366,16 @@ struct SwipeActionCard<Content: View>: View {
     let onTap: () -> Void
     let content: () -> Content
 
+    private enum DragLock {
+        case undecided
+        case horizontal
+        case vertical
+    }
+
     @State private var offsetX: CGFloat = 0
     @State private var dragStartX: CGFloat = 0
+    @State private var dragLock: DragLock = .undecided
+    @GestureState private var isDragging: Bool = false
 
     private var revealWidth: CGFloat {
         CGFloat(actions.count) * 66.0 + 6.0
@@ -384,72 +392,121 @@ struct SwipeActionCard<Content: View>: View {
     }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            if !actions.isEmpty {
-                actionStrip
+        let revealed = max(0, -offsetX)
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .offset(x: offsetX)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if offsetX < -10 {
+                    closeActions()
+                } else {
+                    onTap()
+                }
             }
-            content()
-                .offset(x: offsetX)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if offsetX < -10 {
-                        withAnimation(.easeOut(duration: 0.2)) { offsetX = 0 }
-                    } else {
-                        onTap()
+            .overlay(alignment: .trailing) {
+                if !actions.isEmpty && revealed > 0.5 {
+                    actionStrip
+                        .frame(width: revealWidth, alignment: .trailing)
+                        .frame(width: revealed, alignment: .trailing)
+                        .clipped()
+                        .opacity(min(1.0, Double(revealed / 24.0)))
+                        .allowsHitTesting(offsetX < -20)
+                }
+            }
+            .clipped()
+            .simultaneousGesture(swipeGesture)
+            .onChange(of: isDragging) { active in
+                if !active {
+                    DispatchQueue.main.async {
+                        dragLock = .undecided
+                        if offsetX != dragStartX {
+                            let snapped: CGFloat = offsetX < -revealWidth * 0.38 ? -revealWidth : 0
+                            dragStartX = snapped
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                offsetX = snapped
+                            }
+                        }
                     }
                 }
-                .simultaneousGesture(swipeGesture)
+            }
+    }
+
+    private func closeActions() {
+        dragStartX = 0
+        dragLock = .undecided
+        withAnimation(.easeOut(duration: 0.2)) {
+            offsetX = 0
         }
-        .clipped()
     }
 
     private var actionStrip: some View {
         HStack(spacing: 6) {
             ForEach(actions) { item in
                 Button {
-                    withAnimation(.easeOut(duration: 0.18)) { offsetX = 0 }
+                    closeActions()
                     item.action()
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: item.symbol)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                         Text(item.label)
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundColor(item.fgColor)
                     .frame(width: 60)
                     .frame(maxHeight: .infinity)
-                    .padding(.vertical, 8)
                     .background(item.bgColor)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
         }
+        .padding(.vertical, 2)
         .padding(.trailing, 2)
     }
 
     private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 22, coordinateSpace: .local)
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($isDragging) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 guard !actions.isEmpty else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                guard abs(dx) > abs(dy) * 1.25 else { return }
+                if dragLock == .undecided {
+                    if abs(dx) >= 8 || abs(dy) >= 8 {
+                        dragLock = abs(dx) > abs(dy) * 1.15 ? .horizontal : .vertical
+                    }
+                }
+                guard dragLock == .horizontal else { return }
                 let next = dragStartX + dx
                 offsetX = min(0, max(-revealWidth, next))
             }
             .onEnded { value in
                 guard !actions.isEmpty else { return }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard abs(dx) > abs(dy) else {
+                let wasHorizontal = dragLock == .horizontal
+                dragLock = .undecided
+                guard wasHorizontal else {
                     withAnimation(.easeOut(duration: 0.2)) { offsetX = dragStartX }
                     return
                 }
-                let snapped: CGFloat = offsetX < -revealWidth * 0.4 ? -revealWidth : 0
+                let dx = value.translation.width
+                let predictedDx = value.predictedEndTranslation.width
+                let shouldOpen: Bool
+                if dx < -16 && predictedDx < -60 {
+                    shouldOpen = true
+                } else if dx > 16 && predictedDx > 40 {
+                    shouldOpen = false
+                } else {
+                    shouldOpen = offsetX < -revealWidth * 0.38
+                }
+                let snapped: CGFloat = shouldOpen ? -revealWidth : 0
                 dragStartX = snapped
-                withAnimation(.easeOut(duration: 0.2)) { offsetX = snapped }
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                    offsetX = snapped
+                }
             }
     }
 }

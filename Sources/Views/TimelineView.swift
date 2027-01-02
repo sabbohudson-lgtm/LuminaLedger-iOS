@@ -575,7 +575,7 @@ struct LuminaTimelineView: View {
             VStack(spacing: 0) {
                 List {
                     HStack { Text("日期"); Spacer(); Text(ev.eventDate).monospacedDigit() }
-                    HStack { Text("时间"); Spacer(); Text(ev.endTime != nil ? "\(ev.startTime) - \(ev.endTime!)" : ev.startTime).monospacedDigit() }
+                    HStack { Text("时间"); Spacer(); Text(ev.endTime.map { "\(ev.startTime) - \($0)" } ?? ev.startTime).monospacedDigit() }
                     if let dur = ev.formattedDuration { HStack { Text("记录时长"); Spacer(); Text(dur.replacingOccurrences(of: "时长 ", with: "")).monospacedDigit() } }
                     HStack { Text("分类"); Spacer(); Text(ev.category) }
                     if !ev.repeatRule.isEmpty { HStack { Text("重复"); Spacer(); Text(ev.repeatRule) } }

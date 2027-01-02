@@ -64,6 +64,27 @@ struct SmartTextBookkeepIntent: AppIntent {
             deletedAt: nil
         )
         db.saveTransactionWithBalance(tx, previous: nil)
+        if parsed.isReimbursable && prefs.autoReimburseMemoEnabled, let userId = uid, !userId.isEmpty {
+            let catName = parsed.matchedCategory?.name ?? parsed.txType.label
+            let amountStr = LuminaFormat.yuan(parsed.amountCents)
+            let dateStr = LuminaFormat.dotDateHour(fromMs: parsed.occurredAtMs)
+            var lines = ["金额：\(amountStr)", "分类：\(catName)", "时间：\(dateStr)"]
+            if !parsed.note.isEmpty { lines.append("备注：\(parsed.note)") }
+            let memo = MemoItem(
+                id: LuminaFormat.genId("memo"),
+                userId: userId,
+                title: "待报销 · \(catName) \(amountStr)",
+                content: lines.joined(separator: "\n"),
+                tag: "待报销",
+                isPinned: 0,
+                reminderAt: nil,
+                linkedTxId: tx.id,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: nil
+            )
+            db.upsert(table: .memos, id: memo.id, scopeId: userId, updatedAt: now, deletedAt: nil, value: memo)
+        }
         HeynoteIntentHelper.refreshWidget(activeLedgerId: activeId)
 
         let catName = parsed.matchedCategory?.name ?? parsed.txType.label

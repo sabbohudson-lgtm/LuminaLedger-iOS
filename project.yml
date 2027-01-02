@@ -44,6 +44,8 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: AppIntents.framework
       - sdk: Vision.framework
+      - sdk: Speech.framework
+      - sdk: AVFoundation.framework
 
   HeynoteWidgetExtension:
     type: app-extension

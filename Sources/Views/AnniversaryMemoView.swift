@@ -373,8 +373,7 @@ struct MemosView: View {
     @State private var editorBox: EditorBox<MemoItem>? = nil
     @State private var pendingDeleteId: String? = nil
     @State private var pendingReimburseId: String? = nil
-    @State private var shareFileURL: URL? = nil
-    @State private var showShareSheet = false
+    @State private var shareExportBox: EditorBox<URL>? = nil
 
     private let tags = ["全部", "待报销", "已报销", "随记", "待办", "灵感", "购物", "工作"]
 
@@ -440,8 +439,8 @@ struct MemosView: View {
         }
         .sheet(item: $viewing) { m in memoDetailSheet(m) }
         .sheet(item: $editorBox) { box in MemoEditorSheet(editing: box.item) }
-        .sheet(isPresented: $showShareSheet) {
-            if let url = shareFileURL {
+        .sheet(item: $shareExportBox) { box in
+            if let url = box.item {
                 ShareSheetView(items: [url])
             }
         }
@@ -547,8 +546,7 @@ struct MemosView: View {
         data.append(Data(txt.utf8))
         do {
             try data.write(to: url, options: .atomic)
-            shareFileURL = url
-            showShareSheet = true
+            shareExportBox = EditorBox(item: url)
         } catch {
             store.showToast("导出失败：\(error.localizedDescription)", isError: true)
         }

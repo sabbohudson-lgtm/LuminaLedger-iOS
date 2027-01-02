@@ -22,8 +22,7 @@ struct MineView: View {
     @State private var showStats = false
     @State private var showCalendar = false
     @State private var showCategories = false
-    @State private var showLedgers = false
-    @State private var ledgersInitialTab = 0
+    @State private var ledgersTabBox: EditorBox<Int>? = nil
 
     private var companionDays: Int {
         guard let earliest = store.snapshot.transactions.map({ $0.occurredAt }).min() else { return 1 }
@@ -120,9 +119,9 @@ struct MineView: View {
                                 gridTile("账单日历", symbol: "calendar", bg: "#FDF2E8", fg: "#EE9E5E") { showCalendar = true }
                                 gridTile("预算管理", symbol: "tag", bg: "#E7F8F4", fg: "#4EC0A6") { onNavigateToBudgets() }
                                 gridTile("分类管理", symbol: "square.grid.2x2", bg: "#EDF0FF", fg: "#7787F7") { showCategories = true }
-                                gridTile("多账本", symbol: "books.vertical", bg: "#F2EEFF", fg: "#937CF7") { ledgersInitialTab = 0; showLedgers = true }
+                                gridTile("多账本", symbol: "books.vertical", bg: "#F2EEFF", fg: "#937CF7") { ledgersTabBox = EditorBox(item: 0) }
                                 let reqCnt = store.friendsState.incoming.count
-                                gridTile(reqCnt > 0 ? "我的好友(\(reqCnt))" : "我的好友", symbol: "person.2", bg: "#EBF4FF", fg: "#669DF8") { ledgersInitialTab = 1; showLedgers = true }
+                                gridTile(reqCnt > 0 ? "我的好友(\(reqCnt))" : "我的好友", symbol: "person.2", bg: "#EBF4FF", fg: "#669DF8") { ledgersTabBox = EditorBox(item: 1) }
                                 gridTile("样式管理", symbol: "paintpalette", bg: "#FFEEF4", fg: "#F06D97") { showStyleSheet = true }
                             }
                         }
@@ -210,7 +209,7 @@ struct MineView: View {
                                 symbol: "sparkles",
                                 tint: Color(hex: "#7B7AF7"),
                                 title: "快捷指令与智能记账",
-                                subtitle: "轻点背面截屏识数 · 长按「+」一句话记账 · 桌面小组件"
+                                subtitle: "轻点背面截屏识数 · 长按「+」0.5s语音记账 · 桌面小组件"
                             ) {
                                 showShortcutsGuideSheet = true
                             }
@@ -285,7 +284,7 @@ struct MineView: View {
             )
         }
         .fullScreenCover(isPresented: $showCategories) { CategoryManagerView() }
-        .fullScreenCover(isPresented: $showLedgers) { LedgersAndFriendsView(initialTab: ledgersInitialTab) }
+        .fullScreenCover(item: $ledgersTabBox) { box in LedgersAndFriendsView(initialTab: box.item ?? 0) }
         .alert("Heynote", isPresented: $showAboutAlert) {
             Button("好的", role: .cancel) {}
         } message: {

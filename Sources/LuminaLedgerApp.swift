@@ -33,6 +33,16 @@ private struct QuickAddTarget: Identifiable {
     let preferMilkTea: Bool
 }
 
+private struct SmartTextTarget: Identifiable {
+    let id = UUID()
+    let initialText: String
+}
+
+private struct ScreenshotOCRTarget: Identifiable {
+    let id = UUID()
+    let payload: PendingOCRAmountPayload?
+}
+
 @main
 struct LuminaLedgerApp: App {
     @StateObject private var store = AppStore()
@@ -60,10 +70,18 @@ private struct RootContainerView: View {
 
     @State private var quickAddTarget: QuickAddTarget? = nil
     @State private var showLedgersSheet = false
-    @State private var showSmartTextSheet = false
-    @State private var showScreenshotOCRSheet = false
-    @State private var screenshotOCRPayload: PendingOCRAmountPayload? = nil
+    @State private var smartTextTarget: SmartTextTarget? = nil
+    @State private var screenshotOCRTarget: ScreenshotOCRTarget? = nil
     @Environment(\.scenePhase) private var scenePhase
+
+    // Center "+" button press state: short tap (<0.5s) -> Manual QuickAdd, hold >=0.5s -> Hold-to-Talk Voice Bookkeeping
+    @StateObject private var voiceRecognizer = VoiceSpeechRecognizer()
+    @State private var isPressingPlus = false
+    @State private var didEnterVoiceHold = false
+    @State private var voiceCancelZone = false
+    @State private var plusPressStartY: CGFloat = 0
+    @State private var plusHoldTimer: Task<Void, Never>? = nil
+    @GestureState private var isPlusTouchActive = false
 
     private var shouldHideBottomDock: Bool {
         currentTab == .apps && !appsPath.isEmpty
@@ -96,12 +114,22 @@ private struct RootContainerView: View {
                         preferMilkTeaCategory: target.preferMilkTea
                     )
                 }
-                .sheet(isPresented: $showSmartTextSheet) {
-                    SmartTextBookkeepSheet()
+                .sheet(item: $smartTextTarget) { target in
+                    SmartTextBookkeepSheet(initialText: target.initialText)
                 }
-                .sheet(isPresented: $showScreenshotOCRSheet, onDismiss: { screenshotOCRPayload = nil }) {
-                    ScreenshotOCRBookkeepSheet(initialPayload: screenshotOCRPayload)
+                .sheet(item: $screenshotOCRTarget) { target in
+                    ScreenshotOCRBookkeepSheet(initialPayload: target.payload)
                 }
+            }
+
+            if didEnterVoiceHold {
+                VoiceHoldListeningOverlay(
+                    transcript: voiceRecognizer.transcript,
+                    audioLevel: voiceRecognizer.audioLevel,
+                    isCancelling: voiceCancelZone,
+                    palette: p
+                )
+                .zIndex(85)
             }
 
             if let milestone = store.savingsMilestoneEvent {
@@ -144,6 +172,17 @@ private struct RootContainerView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 checkPendingScreenshotOCR()
+            } else if didEnterVoiceHold || isPressingPlus {
+                abortVoiceHold()
+            }
+        }
+        .onChange(of: isPlusTouchActive) { active in
+            if !active {
+                DispatchQueue.main.async {
+                    if isPressingPlus || didEnterVoiceHold {
+                        finishPlusTouch(cancelledBySystem: true)
+                    }
+                }
             }
         }
         .onOpenURL { url in
@@ -154,8 +193,7 @@ private struct RootContainerView: View {
     private func checkPendingScreenshotOCR() {
         guard store.isLoggedIn else { return }
         if let pending = WidgetSharedBridge.consumePendingOCR() {
-            screenshotOCRPayload = pending
-            showScreenshotOCRSheet = true
+            screenshotOCRTarget = ScreenshotOCRTarget(payload: pending)
         }
     }
 
@@ -165,10 +203,9 @@ private struct RootContainerView: View {
         case "quickadd":
             quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: nil, preferMilkTea: false)
         case "smart-text":
-            showSmartTextSheet = true
+            smartTextTarget = SmartTextTarget(initialText: "")
         case "screenshot-ocr":
-            screenshotOCRPayload = WidgetSharedBridge.consumePendingOCR()
-            showScreenshotOCRSheet = true
+            screenshotOCRTarget = ScreenshotOCRTarget(payload: WidgetSharedBridge.consumePendingOCR())
         default:
             break
         }
@@ -202,10 +239,9 @@ private struct RootContainerView: View {
                     quickAddTarget = QuickAddTarget(editingTx: tx, initialType: tx.txType, initialDate: nil, preferMilkTea: false)
                 },
                 onNavigateToBudgets: { currentTab = .stats },
-                onOpenSmartText: { showSmartTextSheet = true },
+                onOpenSmartText: { smartTextTarget = SmartTextTarget(initialText: "") },
                 onOpenScreenshotOCR: {
-                    screenshotOCRPayload = nil
-                    showScreenshotOCRSheet = true
+                    screenshotOCRTarget = ScreenshotOCRTarget(payload: nil)
                 }
             )
         }
@@ -257,23 +293,27 @@ private struct RootContainerView: View {
 
             ZStack {
                 Circle()
-                    .fill(LinearGradient(colors: [p.primaryLight, p.primary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(
+                        LinearGradient(
+                            colors: didEnterVoiceHold
+                                ? (voiceCancelZone ? [p.expense, p.expense] : [p.primary, p.primaryLight])
+                                : [p.primaryLight, p.primary],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
                     .frame(width: 52, height: 52)
-                    .shadow(color: p.primary.opacity(0.32), radius: 10, y: 5)
-                Image(systemName: "plus")
-                    .font(.system(size: 23, weight: .bold))
+                    .shadow(color: (voiceCancelZone ? p.expense : p.primary).opacity(0.32), radius: 10, y: 5)
+                Image(systemName: didEnterVoiceHold ? (voiceCancelZone ? "xmark" : "mic.fill") : "plus")
+                    .font(.system(size: didEnterVoiceHold ? 21 : 23, weight: .bold))
                     .foregroundColor(.white)
             }
+            .scaleEffect(didEnterVoiceHold ? 1.12 : (isPressingPlus ? 0.93 : 1.0))
+            .animation(.easeOut(duration: 0.14), value: isPressingPlus)
+            .animation(.easeOut(duration: 0.14), value: didEnterVoiceHold)
             .offset(y: -8)
             .contentShape(Circle())
-            .onLongPressGesture(minimumDuration: 1.0, maximumDistance: 24) {
-                HapticManager.confirm(enabled: store.hapticEnabled)
-                showSmartTextSheet = true
-            }
-            .onTapGesture {
-                HapticManager.keyTap(enabled: store.hapticEnabled)
-                quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: nil, preferMilkTea: false)
-            }
+            .gesture(plusButtonGesture)
             .frame(maxWidth: .infinity)
 
             dockButton(.apps)
@@ -290,6 +330,106 @@ private struct RootContainerView: View {
         )
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
+    }
+
+    private var plusButtonGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($isPlusTouchActive) { _, state, _ in
+                state = true
+            }
+            .onChanged { value in
+                if !isPressingPlus {
+                    isPressingPlus = true
+                    didEnterVoiceHold = false
+                    voiceCancelZone = false
+                    plusPressStartY = value.startLocation.y
+                    plusHoldTimer?.cancel()
+                    plusHoldTimer = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        guard !Task.isCancelled, isPressingPlus, !didEnterVoiceHold else { return }
+                        beginVoiceHold()
+                    }
+                } else if didEnterVoiceHold {
+                    let dragUp = plusPressStartY - value.location.y
+                    let inCancel = dragUp > 70
+                    if inCancel != voiceCancelZone {
+                        voiceCancelZone = inCancel
+                        HapticManager.keyTap(enabled: store.hapticEnabled)
+                    }
+                } else {
+                    let dist = hypot(value.translation.width, value.translation.height)
+                    if dist > 48 {
+                        plusHoldTimer?.cancel()
+                        plusHoldTimer = nil
+                    }
+                }
+            }
+            .onEnded { value in
+                let dist = hypot(value.translation.width, value.translation.height)
+                finishPlusTouch(cancelledBySystem: false, releaseDistance: dist)
+            }
+    }
+
+    private func beginVoiceHold() {
+        didEnterVoiceHold = true
+        voiceCancelZone = false
+        HapticManager.confirm(enabled: store.hapticEnabled)
+        voiceRecognizer.startHoldToTalk { outcome in
+            switch outcome {
+            case .started:
+                break
+            case .requestedPermission:
+                abortVoiceHold()
+                store.showToast("语音权限已授权，请再次长按「+」0.5秒开始说话")
+            case .denied(let msg):
+                abortVoiceHold()
+                store.showToast(msg, isError: true)
+            case .failed(let msg):
+                abortVoiceHold()
+                store.showToast(msg, isError: true)
+            }
+        }
+    }
+
+    private func abortVoiceHold() {
+        plusHoldTimer?.cancel()
+        plusHoldTimer = nil
+        isPressingPlus = false
+        didEnterVoiceHold = false
+        voiceCancelZone = false
+        voiceRecognizer.cancel()
+    }
+
+    private func finishPlusTouch(cancelledBySystem: Bool, releaseDistance: CGFloat = 0) {
+        plusHoldTimer?.cancel()
+        plusHoldTimer = nil
+        let wasPressing = isPressingPlus
+        let wasVoiceHold = didEnterVoiceHold
+        let shouldCancel = voiceCancelZone || cancelledBySystem
+        isPressingPlus = false
+        didEnterVoiceHold = false
+        voiceCancelZone = false
+
+        guard wasPressing || wasVoiceHold else { return }
+
+        if wasVoiceHold {
+            if shouldCancel {
+                voiceRecognizer.cancel()
+                return
+            }
+            HapticManager.keyTap(enabled: store.hapticEnabled)
+            voiceRecognizer.stopAndFinalize { finalText in
+                let clean = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.isEmpty {
+                    store.showToast("未识别到语音内容，可重试或直接输入文字")
+                }
+                smartTextTarget = SmartTextTarget(initialText: clean)
+            }
+        } else if !cancelledBySystem && releaseDistance < 48 {
+            // 单击（<0.5s）：保留并打开原来的手动记账页面
+            HapticManager.keyTap(enabled: store.hapticEnabled)
+            quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: nil, preferMilkTea: false)
+        }
     }
 
     private func dockButton(_ tab: MainTabItem) -> some View {

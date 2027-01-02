@@ -162,6 +162,7 @@ final class AppStore: ObservableObject {
 
     func onAppForeground() {
         guard isLoggedIn else { return }
+        reloadSnapshot()
         processDueAutoRecurringBills()
         Task {
             await syncNow(forceFullPull: false, silent: true)

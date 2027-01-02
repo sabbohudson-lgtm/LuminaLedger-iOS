@@ -110,10 +110,34 @@ enum SmartBookkeepingParser {
     }
 
     private static func extractAmountCents(from text: String) -> (Int64, String) {
-        // 1) 优先匹配带货币/单位的阿拉伯数字，例如 ¥20.5 / 20元 / 35.8块 / 20
+        // 0) 语音识别常见口语混合数字：如「18块5」「35块5毛」「20块半」「12元8角5分」
+        if let mixedRegex = try? NSRegularExpression(pattern: "([0-9]+)\\s*[元块圆]\\s*([0-9半])(?:[毛角]?\\s*([0-9])分?)?") {
+            let ns = text as NSString
+            let matches = mixedRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            if let match = matches.last, match.numberOfRanges >= 3,
+               let intPart = Double(ns.substring(with: match.range(at: 1))) {
+                let d1Str = ns.substring(with: match.range(at: 2))
+                var val = intPart
+                if d1Str == "半" {
+                    val += 0.5
+                } else if let d1 = Double(d1Str) {
+                    val += d1 * 0.1
+                    if match.numberOfRanges >= 4 && match.range(at: 3).location != NSNotFound,
+                       let d2 = Double(ns.substring(with: match.range(at: 3))) {
+                        val += d2 * 0.01
+                    }
+                }
+                if val > 0 && val < 10_000_000 {
+                    let cleaned = ns.replacingCharacters(in: match.range, with: " ")
+                    return (Int64((val * 100.0).rounded()), cleaned)
+                }
+            }
+        }
+
+        // 1) 优先匹配带货币/单位的阿拉伯数字，例如 ¥20.5 / 20元 / 35.8块钱 / 20
         let arabicPatterns = [
             "[¥￥]\\s*([0-9]+(?:\\.[0-9]{1,2})?)",
-            "([0-9]+(?:\\.[0-9]{1,2})?)\\s*[元块圆]",
+            "([0-9]+(?:\\.[0-9]{1,2})?)\\s*[元块圆]钱?",
             "([0-9]+(?:\\.[0-9]{1,2})?)"
         ]
         for pattern in arabicPatterns {
@@ -130,8 +154,8 @@ enum SmartBookkeepingParser {
             }
         }
 
-        // 2) 中文数字匹配（如 二十元、三十五块五、一百二、两百八十块、十五块半、八块八毛）
-        let cnPattern = "([零〇一二两三四五六七八九十百千万点\\.]+(?:[元块圆][零〇一二两三四五六七八九半毛角分]*)?|[零〇一二两三四五六七八九十百千万]+(?:[元块圆]))"
+        // 2) 中文数字匹配（如 二十元、三十五块五、一百二、两百八十块钱、十五块半、八块八毛）
+        let cnPattern = "([零〇一二两三四五六七八九十百千万点\\.]+(?:[元块圆]钱?[零〇一二两三四五六七八九半毛角分]*)?|[零〇一二两三四五六七八九十百千万]+(?:[元块圆]钱?))"
         if let regex = try? NSRegularExpression(pattern: cnPattern) {
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))

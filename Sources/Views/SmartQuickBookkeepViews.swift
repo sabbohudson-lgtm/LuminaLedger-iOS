@@ -2,11 +2,87 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
-// MARK: - iOS 专属 1：长按「+」1 秒弹出的「一句话智能记账」
+// MARK: - iOS 专属 0：长按「+」0.5 秒时的悬浮按住说话波纹面板
+
+struct VoiceHoldListeningOverlay: View {
+    let transcript: String
+    let audioLevel: Double
+    let isCancelling: Bool
+    let palette: LuminaPalette
+
+    private let barSeeds: [Double] = [0.42, 0.72, 1.0, 0.85, 0.58, 0.92, 0.65, 0.38]
+
+    var body: some View {
+        let accent = isCancelling ? palette.expense : palette.primary
+        ZStack {
+            Color.black.opacity(0.26)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            VStack(spacing: 16) {
+                Spacer()
+
+                VStack(spacing: 14) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(barSeeds.enumerated()), id: \.offset) { _, seed in
+                            let h = max(8.0, 10.0 + audioLevel * 32.0 * seed)
+                            Capsule()
+                                .fill(accent)
+                                .frame(width: 4.5, height: CGFloat(h))
+                        }
+                    }
+                    .frame(height: 44)
+                    .animation(.easeOut(duration: 0.08), value: audioLevel)
+
+                    Text(isCancelling ? "松开手指，取消语音记账" : (transcript.isEmpty ? "正在聆听，请直接说出账单..." : transcript))
+                        .font(.system(size: transcript.isEmpty || isCancelling ? 15 : 17, weight: .bold))
+                        .foregroundColor(isCancelling ? palette.expense : palette.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .padding(.horizontal, 8)
+
+                    Text(isCancelling ? "已进入取消区域" : "例如：“吃饭花费二十元”“打车35.5待报销”")
+                        .font(.system(size: 12))
+                        .foregroundColor(palette.textMuted)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 20)
+                .frame(maxWidth: 310)
+                .background(Color.white.opacity(0.96))
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(accent.opacity(0.28), lineWidth: 1.2)
+                )
+                .shadow(color: Color.black.opacity(0.14), radius: 22, y: 10)
+
+                HStack(spacing: 6) {
+                    Image(systemName: isCancelling ? "xmark.circle.fill" : "mic.fill")
+                        .font(.system(size: 13, weight: .bold))
+                    Text(isCancelling ? "松开取消" : "松开完成识别 · 上滑取消")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(accent)
+                .clipShape(Capsule())
+                .shadow(color: accent.opacity(0.32), radius: 10, y: 4)
+                .padding(.bottom, 108)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+// MARK: - iOS 专属 1：长按「+」0.5 秒语音识别 / 一句话智能记账确认面板
 
 struct SmartTextBookkeepSheet: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
+
+    let initialText: String
 
     @State private var inputText: String = ""
     @State private var overrideType: TransactionType? = nil
@@ -15,6 +91,15 @@ struct SmartTextBookkeepSheet: View {
     @State private var overrideReimbursable: Bool? = nil
     @State private var overrideExclude: Bool? = nil
     @FocusState private var isFieldFocused: Bool
+
+    @StateObject private var sheetVoice = VoiceSpeechRecognizer()
+    @State private var isHoldingSheetVoice: Bool = false
+    @GestureState private var isSheetVoiceTouchActive: Bool = false
+    @State private var voiceNotice: String? = nil
+
+    init(initialText: String = "") {
+        self.initialText = initialText
+    }
 
     private let examples = [
         "吃饭花费20",
@@ -74,16 +159,33 @@ struct SmartTextBookkeepSheet: View {
                     .padding(16)
                 }
             }
-            .navigationTitle("一句话智能记账")
+            .navigationTitle("语音 / 一句话智能记账")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") {
+                        sheetVoice.cancel()
+                        dismiss()
+                    }
                 }
             }
             .onAppear {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    isFieldFocused = true
+                let cleanInit = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanInit.isEmpty && inputText.isEmpty {
+                    inputText = cleanInit
+                } else if cleanInit.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        isFieldFocused = true
+                    }
+                }
+            }
+            .onDisappear {
+                sheetVoice.cancel()
+            }
+            .onChange(of: sheetVoice.transcript) { text in
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    inputText = clean
                 }
             }
             .onChange(of: inputText) { _ in
@@ -98,12 +200,12 @@ struct SmartTextBookkeepSheet: View {
 
     private func inputCard(palette p: LuminaPalette) -> some View {
         LuminaCard(cornerRadius: 20, padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13.5, weight: .bold))
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundColor(p.primary)
-                    Text("说或写一句话，自动识别金额、收支与你的自定义分类")
+                    Text("语音识别文字（可编辑微调，或按住下方重说）")
                         .font(.system(size: 12))
                         .foregroundColor(p.textMuted)
                 }
@@ -115,6 +217,74 @@ struct SmartTextBookkeepSheet: View {
                     .padding(12)
                     .background(p.surfaceElevated)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                sheetHoldToSpeakBar(palette: p)
+
+                if let msg = voiceNotice, !msg.isEmpty {
+                    Text(msg)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(p.expense)
+                }
+            }
+        }
+    }
+
+    private func sheetHoldToSpeakBar(palette p: LuminaPalette) -> some View {
+        let active = isHoldingSheetVoice || sheetVoice.isListening
+        return HStack(spacing: 8) {
+            Image(systemName: active ? "waveform" : "mic.fill")
+                .font(.system(size: 14, weight: .bold))
+            Text(active ? "正在聆听，松开结束识别..." : "按住说话（自动转文字并解析）")
+                .font(.system(size: 13.5, weight: .semibold))
+        }
+        .foregroundColor(active ? .white : p.primary)
+        .frame(maxWidth: .infinity)
+        .frame(height: 42)
+        .background(active ? p.primary : p.primarySoft)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .updating($isSheetVoiceTouchActive) { _, state, _ in
+                    state = true
+                }
+                .onChanged { _ in
+                    guard !isHoldingSheetVoice else { return }
+                    isFieldFocused = false
+                    isHoldingSheetVoice = true
+                    voiceNotice = nil
+                    HapticManager.keyTap(enabled: store.hapticEnabled)
+                    sheetVoice.startHoldToTalk { outcome in
+                        switch outcome {
+                        case .started:
+                            break
+                        case .requestedPermission:
+                            isHoldingSheetVoice = false
+                            voiceNotice = "语音权限已开启，请再次按住说话"
+                        case .denied(let msg), .failed(let msg):
+                            isHoldingSheetVoice = false
+                            voiceNotice = msg
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    guard isHoldingSheetVoice else { return }
+                    isHoldingSheetVoice = false
+                    sheetVoice.stopAndFinalize { finalText in
+                        if !finalText.isEmpty {
+                            inputText = finalText
+                        }
+                    }
+                }
+        )
+        .onChange(of: isSheetVoiceTouchActive) { active in
+            if !active {
+                DispatchQueue.main.async {
+                    if isHoldingSheetVoice {
+                        isHoldingSheetVoice = false
+                        sheetVoice.cancel()
+                    }
+                }
             }
         }
     }
@@ -638,13 +808,13 @@ struct ShortcutsGuideSheet: View {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 14) {
                         guideCard(
-                            symbol: "sparkles",
+                            symbol: "mic.fill",
                             tint: p.primary,
-                            title: "长按底部「+」1 秒 · 一句话智能记账",
+                            title: "长按底部「+」0.5 秒 · 语音智能记账",
                             steps: [
-                                "在任意主页面长按底部导航栏中间的「+」按钮约 1 秒。",
-                                "输入或语音说出「吃饭花费20」「打车三十五块五待报销」。",
-                                "自动识别中英文数字金额，并根据你的自定义分类精准归类。"
+                                "单击「+」保持原有手动记账；按住底部「+」按钮 0.5 秒直接进入按住说话模式。",
+                                "直接说出消费内容，如「吃饭花费二十元」「昨天打车35.5待报销」。",
+                                "松开手指自动将语音转为文字，并解析金额、收支类型与你的自定义分类，一键入账。"
                             ]
                         )
 

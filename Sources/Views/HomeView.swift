@@ -641,7 +641,7 @@ struct HomeView: View {
         let color = tx.txType == .transfer ? p.transfer : (cat.map { Color(hex: $0.colorHex) } ?? p.primary)
         let iconKey = tx.txType == .transfer ? "swap_horiz" : (cat?.iconKey ?? "settings")
         let title = tx.txType == .transfer ? "\(acc?.name ?? "账户") → \(targetAcc?.name ?? "目标")" : (cat?.name ?? "其他")
-        let author = (store.activeLedger?.isShared == true && tx.createdBy != nil) ? (store.memberDisplayNameMap[tx.createdBy!] ?? "") : ""
+        let author = (store.activeLedger?.isShared == true) ? (tx.createdBy.flatMap { store.memberDisplayNameMap[$0] } ?? "") : ""
         let subParts = [LuminaFormat.dotDateHour(fromMs: tx.occurredAt), tx.note, author].filter { !$0.isEmpty }
         let amtColor = tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : (tx.txType == .transfer ? p.textSecondary : p.expense))
         let prefix = tx.excluded ? "" : (tx.txType == .income ? "+" : (tx.txType == .expense ? "-" : ""))

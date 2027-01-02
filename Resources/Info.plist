@@ -44,6 +44,10 @@
 	<string>用于选择头像、资产照片以及自定义全局背景图片</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用于拍摄头像或实物资产照片</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于长按底部记账按钮进行语音智能记账，将您的语音转为账单内容</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将您的语音内容实时识别为文字，自动解析金额、收支类型与自定义分类</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
