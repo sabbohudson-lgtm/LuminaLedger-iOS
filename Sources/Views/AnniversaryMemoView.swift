@@ -70,7 +70,7 @@ struct AnniversariesView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(item.title).font(.system(size: 15.5, weight: .bold)).foregroundColor(p.textPrimary)
-                            if item.isPinned == 1 {
+                            if item.isPinned != 0 {
                                 Text("置顶").font(.system(size: 10, weight: .semibold)).foregroundColor(accent)
                                     .padding(.horizontal, 6).padding(.vertical, 2).background(accent.opacity(0.14)).clipShape(Capsule())
                             }

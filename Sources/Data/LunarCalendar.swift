@@ -51,10 +51,23 @@ enum LunarCalendarHelper {
             comps.year = chineseYearComp.year
             comps.month = clampedM
             comps.day = d
-            comps.isLeapMonth = leap
+
+            if #available(iOS 17, *) {
+                comps.isLeapMonth = leap
+            }
+
             guard let resolved = chinese.date(from: comps) else { return nil }
-            let check = chinese.dateComponents([.month, .day, .isLeapMonth], from: resolved)
-            if check.month == clampedM && check.day == d && (check.isLeapMonth ?? false) == leap {
+
+            if #available(iOS 17, *) {
+                let check = chinese.dateComponents([.month, .day, .isLeapMonth], from: resolved)
+                if check.month == clampedM && check.day == d && (check.isLeapMonth ?? false) == leap {
+                    return greg.startOfDay(for: resolved)
+                }
+                return nil
+            }
+
+            let check = chinese.dateComponents([.month, .day], from: resolved)
+            if check.month == clampedM && check.day == d {
                 return greg.startOfDay(for: resolved)
             }
             return nil
