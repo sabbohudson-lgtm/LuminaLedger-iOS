@@ -1180,114 +1180,10 @@ private struct CountingSessionEditorSheet: View {
         let p = store.themeStyle.palette
         NavigationStack {
             Form {
-                Section("场次信息") {
-                    TextField("场次名称（如：斗地主 / XX自助餐 / 羽毛球）", text: $title)
-                    Picker("计数模式", selection: $mode) {
-                        ForEach(CountingMode.allCases) { m in
-                            Text(m.shortLabel).tag(m)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    if mode == .currency {
-                        HStack {
-                            Text("每人成本（元）")
-                                .foregroundColor(p.textSecondary)
-                            Spacer()
-                            TextField("选填，如自助餐 128", text: $costPerPersonText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    DatePicker("日期", selection: $date, displayedComponents: .date)
-                    TextField("备注（选填）", text: $note)
-                }
-
+                sessionInfoSection(palette: p)
                 if editing == nil {
-                    Section {
-                        templateNoneRow(palette: p)
-                        ForEach(templates) { tpl in
-                            templateOptionRow(tpl, palette: p)
-                        }
-                        if selectedTemplate != nil {
-                            Toggle("将模板全部项目预填入每人列表（计数从 0 开始）", isOn: $preloadItemsAtZero)
-                                .tint(accent)
-                        }
-                    } header: {
-                        HStack {
-                            Text("云端模板（可自定义并跨端同步）")
-                            Spacer()
-                            Button("+ 新建自由模板") {
-                                HapticManager.keyTap(enabled: store.hapticEnabled)
-                                templateEditorBox = EditorBox(item: nil)
-                            }
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(accent)
-                        }
-                    } footer: {
-                        HStack {
-                            Text("点模板右侧「编辑」可自定义类别、成本、权重与菜品价格，修改自动同步云端。")
-                            Spacer()
-                            Button("恢复内置") {
-                                store.resetBuiltInCountingTemplates()
-                            }
-                            .font(.system(size: 11.5))
-                        }
-                    }
-
-                    Section {
-                        if !store.friendsState.friends.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("从好友拉取（好友之间实时同步计数，各自页面优先置顶自己）")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(p.textMuted)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        ForEach(store.friendsState.friends) { fr in
-                                            let picked = draftMembers.contains(where: { $0.userId == fr.userId })
-                                            Button {
-                                                HapticManager.keyTap(enabled: store.hapticEnabled)
-                                                toggleFriendInDraft(fr)
-                                            } label: {
-                                                HStack(spacing: 4) {
-                                                    Image(systemName: picked ? "checkmark.circle.fill" : "person.badge.plus")
-                                                        .font(.system(size: 11.5, weight: .semibold))
-                                                    Text(fr.displayName.isEmpty ? fr.username : fr.displayName)
-                                                        .font(.system(size: 12, weight: .semibold))
-                                                }
-                                                .foregroundColor(picked ? .white : Color(hex: "#5A8BE8"))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(picked ? Color(hex: "#5A8BE8") : Color(hex: "#E7F1FF"))
-                                                .clipShape(Capsule())
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .padding(.vertical, 2)
-                                }
-                            }
-                        }
-
-                        Stepper("参与人数：\(peopleCount) 人", value: $peopleCount, in: 1...20)
-                            .onChange(of: peopleCount) { newCount in
-                                syncDraftMembers(to: newCount)
-                            }
-                        ForEach(0..<draftMembers.count, id: \.self) { idx in
-                            let m = draftMembers[idx]
-                            HStack {
-                                Text(m.userId == store.currentUser?.id ? "我" : (m.userId != nil ? "好友" : "成员 \(idx + 1)"))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(m.userId != nil ? Color(hex: "#5A8BE8") : p.textMuted)
-                                    .frame(width: 56, alignment: .leading)
-                                TextField("输入昵称", text: Binding(
-                                    get: { idx < draftMembers.count ? draftMembers[idx].name : "" },
-                                    set: { if idx < draftMembers.count { draftMembers[idx].name = $0 } }
-                                ))
-                            }
-                        }
-                    } header: {
-                        Text("参与人数与好友（每人独立计数）")
-                    }
+                    cloudTemplateSection(palette: p)
+                    participantsSection(palette: p)
                 }
             }
             .navigationTitle(editing == nil ? "新建计数场次" : "编辑场次信息")
@@ -1326,6 +1222,140 @@ private struct CountingSessionEditorSheet: View {
                     peopleCount = draftMembers.count
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionInfoSection(palette p: LuminaPalette) -> some View {
+        Section("场次信息") {
+            TextField("场次名称（如：斗地主 / XX自助餐 / 羽毛球）", text: $title)
+            Picker("计数模式", selection: $mode) {
+                ForEach(CountingMode.allCases) { m in
+                    Text(m.shortLabel).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            if mode == .currency {
+                HStack {
+                    Text("每人成本（元）")
+                        .foregroundColor(p.textSecondary)
+                    Spacer()
+                    TextField("选填，如自助餐 128", text: $costPerPersonText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            DatePicker("日期", selection: $date, displayedComponents: .date)
+            TextField("备注（选填）", text: $note)
+        }
+    }
+
+    @ViewBuilder
+    private func cloudTemplateSection(palette p: LuminaPalette) -> some View {
+        Section {
+            templateNoneRow(palette: p)
+            ForEach(templates) { tpl in
+                templateOptionRow(tpl, palette: p)
+            }
+            if selectedTemplate != nil {
+                Toggle("将模板全部项目预填入每人列表（计数从 0 开始）", isOn: $preloadItemsAtZero)
+                    .tint(accent)
+            }
+        } header: {
+            HStack {
+                Text("云端模板（可自定义并跨端同步）")
+                Spacer()
+                Button("+ 新建自由模板") {
+                    HapticManager.keyTap(enabled: store.hapticEnabled)
+                    templateEditorBox = EditorBox(item: nil)
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(accent)
+            }
+        } footer: {
+            HStack {
+                Text("点模板右侧「编辑」可自定义类别、成本、权重与菜品价格，修改自动同步云端。")
+                Spacer()
+                Button("恢复内置") {
+                    store.resetBuiltInCountingTemplates()
+                }
+                .font(.system(size: 11.5))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func participantsSection(palette p: LuminaPalette) -> some View {
+        Section {
+            if !store.friendsState.friends.isEmpty {
+                friendsQuickPickStrip(palette: p)
+            }
+
+            Stepper("参与人数：\(peopleCount) 人", value: $peopleCount, in: 1...20)
+                .onChange(of: peopleCount) { newCount in
+                    syncDraftMembers(to: newCount)
+                }
+
+            ForEach(0..<draftMembers.count, id: \.self) { idx in
+                draftMemberRow(index: idx, palette: p)
+            }
+        } header: {
+            Text("参与人数与好友（每人独立计数）")
+        }
+    }
+
+    private func friendsQuickPickStrip(palette p: LuminaPalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("从好友拉取（好友之间实时同步计数，各自页面优先置顶自己）")
+                .font(.system(size: 11.5))
+                .foregroundColor(p.textMuted)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(store.friendsState.friends) { fr in
+                        friendQuickPickChip(fr)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func friendQuickPickChip(_ fr: FriendItem) -> some View {
+        let picked = draftMembers.contains(where: { $0.userId == fr.userId })
+        let label = fr.displayName.isEmpty ? fr.username : fr.displayName
+        return Button {
+            HapticManager.keyTap(enabled: store.hapticEnabled)
+            toggleFriendInDraft(fr)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: picked ? "checkmark.circle.fill" : "person.badge.plus")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundColor(picked ? .white : Color(hex: "#5A8BE8"))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(picked ? Color(hex: "#5A8BE8") : Color(hex: "#E7F1FF"))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func draftMemberRow(index idx: Int, palette p: LuminaPalette) -> some View {
+        let m = draftMembers[idx]
+        let isMe = (m.userId != nil && m.userId == store.currentUser?.id)
+        let roleText = isMe ? "我" : (m.userId != nil ? "好友" : "成员 \(idx + 1)")
+        let roleColor = m.userId != nil ? Color(hex: "#5A8BE8") : p.textMuted
+        return HStack {
+            Text(roleText)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(roleColor)
+                .frame(width: 56, alignment: .leading)
+            TextField("输入昵称", text: Binding(
+                get: { idx < draftMembers.count ? draftMembers[idx].name : "" },
+                set: { if idx < draftMembers.count { draftMembers[idx].name = $0 } }
+            ))
         }
     }
 
@@ -1425,7 +1455,7 @@ private struct CountingSessionEditorSheet: View {
         syncDraftMembers(to: peopleCount)
     }
 
-    private func toggleFriendInDraft(_ friend: FriendInfo) {
+    private func toggleFriendInDraft(_ friend: FriendItem) {
         if let idx = draftMembers.firstIndex(where: { $0.userId == friend.userId }) {
             draftMembers.remove(at: idx)
             peopleCount = max(1, draftMembers.count)
@@ -1841,7 +1871,7 @@ private struct ParticipantNameSheet: View {
 
     @State private var name: String = ""
 
-    private var availableFriends: [FriendInfo] {
+    private var availableFriends: [FriendItem] {
         store.friendsState.friends.filter { !existingFriendUserIds.contains($0.userId) }
     }
 
@@ -2322,7 +2352,11 @@ private struct CountingSummarySheet: View {
                             .foregroundColor(p.textSecondary)
                         if mode == .currency && session.hasCostTarget {
                             let diff = session.totalCents - session.totalCostCents
-                            Text("总成本 \(LuminaFormat.yuanCompact(session.totalCostCents, hidden: store.hideAmounts)) · \(diff >= 0 ? "已回本 +\(LuminaFormat.yuanCompact(diff, hidden: store.hideAmounts))" : "还差 \(LuminaFormat.yuanCompact(-diff, hidden: store.hideAmounts))")")
+                            let costStr = LuminaFormat.yuanCompact(session.totalCostCents, hidden: store.hideAmounts)
+                            let statusStr = diff >= 0
+                                ? "已回本 +\(LuminaFormat.yuanCompact(diff, hidden: store.hideAmounts))"
+                                : "还差 \(LuminaFormat.yuanCompact(-diff, hidden: store.hideAmounts))"
+                            Text("总成本 \(costStr) · \(statusStr)")
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(diff >= 0 ? Color(hex: "#16A37A") : Color(hex: "#D49046"))
                         } else if mode == .currency && session.totalPeople > 1 && session.totalCents > 0 {
@@ -2398,7 +2432,12 @@ private struct CountingSummarySheet: View {
 
                         if session.hasCostTarget {
                             let pDiff = person.totalCents - session.costPerPersonCents
-                            Text("成本 \(LuminaFormat.yuanCompact(session.costPerPersonCents, hidden: store.hideAmounts)) · 预回本 \(LuminaFormat.yuanCompact(person.totalCents, hidden: store.hideAmounts)) · \(pDiff >= 0 ? "已回本 +\(LuminaFormat.yuanCompact(pDiff, hidden: store.hideAmounts))" : "还差 \(LuminaFormat.yuanCompact(-pDiff, hidden: store.hideAmounts))")")
+                            let pCostStr = LuminaFormat.yuanCompact(session.costPerPersonCents, hidden: store.hideAmounts)
+                            let pValStr = LuminaFormat.yuanCompact(person.totalCents, hidden: store.hideAmounts)
+                            let pStatusStr = pDiff >= 0
+                                ? "已回本 +\(LuminaFormat.yuanCompact(pDiff, hidden: store.hideAmounts))"
+                                : "还差 \(LuminaFormat.yuanCompact(-pDiff, hidden: store.hideAmounts))"
+                            Text("成本 \(pCostStr) · 预回本 \(pValStr) · \(pStatusStr)")
                                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                 .foregroundColor(pDiff >= 0 ? Color(hex: "#16A37A") : Color(hex: "#D49046"))
                         }
