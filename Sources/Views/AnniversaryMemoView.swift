@@ -75,7 +75,7 @@ struct AnniversariesView: View {
                                     .padding(.horizontal, 6).padding(.vertical, 2).background(accent.opacity(0.14)).clipShape(Capsule())
                             }
                         }
-                        let sub = item.isLunar
+                        let sub = item.isLunar != 0
                             ? "\(cd.dateLabel) · 公历 \(cd.nextSolarLabel)"
                             : "\(item.category) · \(cd.dateLabel)"
                         Text(item.reminderAt != nil ? "\(sub) · 已设提醒" : sub)
