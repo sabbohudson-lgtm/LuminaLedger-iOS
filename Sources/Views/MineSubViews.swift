@@ -498,26 +498,38 @@ struct CategoryManagerView: View {
                 List {
                     ForEach(list) { cat in
                         HStack(spacing: 12) {
-                            CategoryIconBadge(iconKey: cat.iconKey, color: Color(hex: cat.colorHex), size: 38)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(cat.name).fontWeight(.semibold)
-                                    if cat.isOtherCategory {
-                                        Text("固定置底").font(.caption2).foregroundColor(.secondary)
+                            Button {
+                                editorBox = EditorBox(item: cat)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    CategoryIconBadge(iconKey: cat.iconKey, color: Color(hex: cat.colorHex), size: 38)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(cat.name)
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(.primary)
+                                            if cat.isOtherCategory {
+                                                Text("固定置底").font(.caption2).foregroundColor(.secondary)
+                                            }
+                                        }
+                                        Text(cat.enabled ? "已启用" : "已隐藏").font(.caption).foregroundColor(.secondary)
                                     }
+                                    Spacer()
                                 }
-                                Text(cat.enabled ? "已启用" : "已隐藏").font(.caption).foregroundColor(.secondary)
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
+                            .buttonStyle(.plain)
+
                             if !cat.isOtherCategory {
                                 Toggle("", isOn: Binding(
                                     get: { cat.enabled },
                                     set: { store.toggleCategoryEnabled(cat, enabled: $0) }
-                                )).labelsHidden().tint(p.primary)
+                                ))
+                                .labelsHidden()
+                                .fixedSize()
+                                .tint(p.primary)
                             }
                         }
-                        .contentShape(Rectangle())
-                        .onTapGesture { editorBox = EditorBox(item: cat) }
                         .swipeActions {
                             if !cat.isOtherCategory && list.count > 1 {
                                 Button("删除", role: .destructive) { pendingDeleteCat = cat }

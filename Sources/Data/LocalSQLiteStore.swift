@@ -30,6 +30,7 @@ final class LocalSQLiteStore {
         case timelineEvents = "timeline_events"
         case todoTasks = "todo_tasks"
         case goodItems = "good_items"
+        case countingSessions = "counting_sessions"
     }
 
     private init() {
@@ -189,6 +190,7 @@ final class LocalSQLiteStore {
         let timelines: [TimelineEvent] = queryUnsafe(table: .timelineEvents, scopeId: nil, includeDeleted: false)
         let todos: [TodoTask] = queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: false)
         let goods: [GoodItem] = queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: false)
+        let countings: [CountingSession] = queryUnsafe(table: .countingSessions, scopeId: nil, includeDeleted: false)
 
         let sortedBudgets = budgets.sorted { $0.updatedAt > $1.updatedAt }
         var seenBudgetKeys = Set<String>()
@@ -208,7 +210,8 @@ final class LocalSQLiteStore {
             expiryItems: expiries.sorted { $0.expireDate < $1.expireDate },
             timelineEvents: timelines.sorted { ($0.eventDate, $0.startTime) < ($1.eventDate, $1.startTime) },
             todoTasks: todos.sorted { ($0.isCompleted, $0.dueDate ?? "9999-99-99", -$0.updatedAt) < ($1.isCompleted, $1.dueDate ?? "9999-99-99", -$1.updatedAt) },
-            goodItems: goods.sorted { ($0.rating, $0.updatedAt) > ($1.rating, $1.updatedAt) }
+            goodItems: goods.sorted { ($0.rating, $0.updatedAt) > ($1.rating, $1.updatedAt) },
+            countingSessions: countings.sorted { ($0.isFinished ? 1 : 0, -$0.updatedAt) < ($1.isFinished ? 1 : 0, -$1.updatedAt) }
         )
     }
 
@@ -229,7 +232,8 @@ final class LocalSQLiteStore {
             expiryItems: queryUnsafe(table: .expiryItems, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
             timelineEvents: queryUnsafe(table: .timelineEvents, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
             todoTasks: queryUnsafe(table: .todoTasks, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
-            goodItems: queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs)
+            goodItems: queryUnsafe(table: .goodItems, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs),
+            countingSessions: queryUnsafe(table: .countingSessions, scopeId: nil, includeDeleted: true, updatedAfter: sinceMs)
         )
     }
 
@@ -264,6 +268,7 @@ final class LocalSQLiteStore {
         merge(.timelineEvents, payload.timelineEvents, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
         merge(.todoTasks, payload.todoTasks, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
         merge(.goodItems, payload.goodItems, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
+        merge(.countingSessions, payload.countingSessions, id: { $0.id }, scope: { $0.userId }, upd: { $0.updatedAt }, del: { $0.deletedAt })
 
         exec("COMMIT;")
     }

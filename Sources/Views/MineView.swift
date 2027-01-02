@@ -15,6 +15,8 @@ struct MineView: View {
     @State private var showStyleSheet = false
     @State private var showCustomBgSheet = false
     @State private var showReminderSheet = false
+    @State private var showGeneralSettingsSheet = false
+    @State private var showAppHubLayoutSheet = false
     @State private var showRecycleBinSheet = false
     @State private var showShortcutsGuideSheet = false
     @State private var showAboutAlert = false
@@ -162,56 +164,13 @@ struct MineView: View {
                             ) { showCustomBgSheet = true }
                             Divider().overlay(p.cardBorder)
 
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(p.primary.opacity(0.12))
-                                    Image(systemName: "waveform").font(.system(size: 17, weight: .semibold)).foregroundColor(p.primary)
-                                }.frame(width: 36, height: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("触感震动反馈").font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
-                                    Text("滚轮吸附与记账按键细腻微震").font(.system(size: 11.5)).foregroundColor(p.textMuted)
-                                }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { store.hapticEnabled },
-                                    set: { v in
-                                        store.setHapticEnabled(v)
-                                        if v { HapticManager.confirm(enabled: true) }
-                                    }
-                                ))
-                                .labelsHidden()
-                                .tint(p.primary)
-                            }
-                            .padding(.vertical, 10)
-                            Divider().overlay(p.cardBorder)
-
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#FEF3C7"))
-                                    Image(systemName: "doc.text.fill").font(.system(size: 17, weight: .semibold)).foregroundColor(Color(hex: "#D97706"))
-                                }.frame(width: 36, height: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("待报销自动记入备忘录").font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
-                                    Text("记账勾选报销后自动写入「待报销」分类").font(.system(size: 11.5)).foregroundColor(p.textMuted)
-                                }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { store.autoReimburseMemoEnabled },
-                                    set: { store.setAutoReimburseMemoEnabled($0) }
-                                ))
-                                .labelsHidden()
-                                .tint(Color(hex: "#D97706"))
-                            }
-                            .padding(.vertical, 10)
-                            Divider().overlay(p.cardBorder)
-
                             settingsRow(
-                                symbol: "sparkles",
-                                tint: Color(hex: "#7B7AF7"),
-                                title: "快捷指令与智能记账",
-                                subtitle: "轻点背面截屏识数 · 长按「+」0.5s语音记账 · 桌面小组件"
+                                symbol: "gearshape.fill",
+                                tint: p.primary,
+                                title: "通用设置",
+                                subtitle: "触感反馈 · 待报销 · 快捷指令 · 应用排序"
                             ) {
-                                showShortcutsGuideSheet = true
+                                showGeneralSettingsSheet = true
                             }
                             Divider().overlay(p.cardBorder)
 
@@ -252,6 +211,21 @@ struct MineView: View {
         }
         .sheet(isPresented: $showCustomBgSheet) { CustomBackgroundSheet() }
         .sheet(isPresented: $showReminderSheet) { ReminderSettingsSheet() }
+        .sheet(isPresented: $showGeneralSettingsSheet) {
+            GeneralSettingsSheet(
+                onOpenShortcuts: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showShortcutsGuideSheet = true
+                    }
+                },
+                onOpenAppHubLayout: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showAppHubLayoutSheet = true
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showAppHubLayoutSheet) { AppHubLayoutManagerSheet() }
         .sheet(isPresented: $showRecycleBinSheet) { RecycleBinSheet() }
         .sheet(isPresented: $showShortcutsGuideSheet) {
             ShortcutsGuideSheet(
@@ -916,5 +890,476 @@ private struct ReminderSettingsSheet: View {
             }
         }
         .presentationDetents([.large])
+    }
+}
+
+private struct GeneralSettingsSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let onOpenShortcuts: () -> Void
+    let onOpenAppHubLayout: () -> Void
+
+    private var layoutSummary: String {
+        let pinCnt = store.appHubLayout.pinnedIds.filter { !store.appHubLayout.hiddenIds.contains($0) }.count
+        let hideCnt = store.appHubLayout.hiddenIds.count
+        if pinCnt == 0 && hideCnt == 0 {
+            return "自定义置顶常用应用与折叠隐藏 · 云端同步"
+        }
+        var parts: [String] = []
+        if pinCnt > 0 { parts.append("已置顶 \(pinCnt) 个") }
+        if hideCnt > 0 { parts.append("已隐藏 \(hideCnt) 个") }
+        parts.append("云端同步")
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let p = store.themeStyle.palette
+        NavigationStack {
+            LuminaBackdrop {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 14) {
+                        LuminaCard(cornerRadius: 22, padding: 14) {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(p.primary.opacity(0.12))
+                                        Image(systemName: "waveform")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundColor(p.primary)
+                                    }
+                                    .frame(width: 36, height: 36)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("触感震动反馈")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(p.textPrimary)
+                                        Text("滚轮吸附与记账按键细腻微震")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(p.textMuted)
+                                    }
+                                    Spacer()
+                                    Toggle("", isOn: Binding(
+                                        get: { store.hapticEnabled },
+                                        set: { v in
+                                            store.setHapticEnabled(v)
+                                            if v { HapticManager.confirm(enabled: true) }
+                                        }
+                                    ))
+                                    .labelsHidden()
+                                    .tint(p.primary)
+                                }
+                                .padding(.vertical, 10)
+
+                                Divider().overlay(p.cardBorder)
+
+                                HStack(spacing: 12) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(Color(hex: "#FEF3C7"))
+                                        Image(systemName: "doc.text.fill")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundColor(Color(hex: "#D97706"))
+                                    }
+                                    .frame(width: 36, height: 36)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("待报销自动记入备忘录")
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(p.textPrimary)
+                                        Text("记账勾选报销后自动写入「待报销」分类")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(p.textMuted)
+                                    }
+                                    Spacer()
+                                    Toggle("", isOn: Binding(
+                                        get: { store.autoReimburseMemoEnabled },
+                                        set: { store.setAutoReimburseMemoEnabled($0) }
+                                    ))
+                                    .labelsHidden()
+                                    .tint(Color(hex: "#D97706"))
+                                }
+                                .padding(.vertical, 10)
+
+                                Divider().overlay(p.cardBorder)
+
+                                Button {
+                                    dismiss()
+                                    onOpenShortcuts()
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .fill(Color(hex: "#7B7AF7").opacity(0.13))
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .foregroundColor(Color(hex: "#7B7AF7"))
+                                        }
+                                        .frame(width: 36, height: 36)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("快捷指令与智能记账")
+                                                .font(.system(size: 14.5, weight: .semibold))
+                                                .foregroundColor(p.textPrimary)
+                                            Text("轻点背面截屏识数 · 长按「+」0.5s语音记账 · 桌面小组件")
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(p.textMuted)
+                                                .lineLimit(2)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(p.textMuted)
+                                    }
+                                    .padding(.vertical, 10)
+                                }
+                                .buttonStyle(.plain)
+
+                                Divider().overlay(p.cardBorder)
+
+                                Button {
+                                    dismiss()
+                                    onOpenAppHubLayout()
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .fill(Color(hex: "#ECF6E1"))
+                                            Image(systemName: "square.grid.2x2.fill")
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .foregroundColor(Color(hex: "#6D9C3B"))
+                                        }
+                                        .frame(width: 36, height: 36)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("应用页面管理")
+                                                .font(.system(size: 14.5, weight: .semibold))
+                                                .foregroundColor(p.textPrimary)
+                                            Text(layoutSummary)
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(p.textMuted)
+                                                .lineLimit(2)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(p.textMuted)
+                                    }
+                                    .padding(.vertical, 10)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("通用设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct AppHubLayoutManagerSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    private var pinnedModules: [AppHubModuleId] {
+        let hiddenSet = Set(store.appHubLayout.hiddenIds)
+        return store.appHubLayout.pinnedIds.compactMap { raw in
+            guard !hiddenSet.contains(raw) else { return nil }
+            return AppHubModuleId(rawValue: raw)
+        }
+    }
+
+    private var normalModules: [AppHubModuleId] {
+        let pinnedSet = Set(pinnedModules)
+        let hiddenSet = Set(store.appHubLayout.hiddenIds)
+        return AppHubModuleId.allCases.filter { !pinnedSet.contains($0) && !hiddenSet.contains($0.rawValue) }
+    }
+
+    private var hiddenModules: [AppHubModuleId] {
+        store.appHubLayout.hiddenModules
+    }
+
+    var body: some View {
+        let p = store.themeStyle.palette
+        let hasCustom = !pinnedModules.isEmpty || !hiddenModules.isEmpty
+        NavigationStack {
+            LuminaBackdrop {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("可多选置顶常用应用并调整置顶顺序，或将低频应用折叠隐藏。配置自动同步云端，换机不丢失。")
+                            .font(.system(size: 12))
+                            .foregroundColor(p.textMuted)
+                            .padding(.horizontal, 4)
+
+                        // 1. Pinned section
+                        sectionHeader("已置顶常用（\(pinnedModules.count)）", palette: p)
+                        LuminaCard(cornerRadius: 20, padding: 14) {
+                            if pinnedModules.isEmpty {
+                                Text("暂未置顶应用，点下方「置顶」即可将常用应用固定到顶部")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(p.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 6)
+                            } else {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(pinnedModules.enumerated()), id: \.element.id) { idx, mod in
+                                        pinnedRow(mod, index: idx, total: pinnedModules.count, palette: p)
+                                        if idx < pinnedModules.count - 1 {
+                                            Divider().overlay(p.cardBorder)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Normal visible section
+                        sectionHeader("常规展示（\(normalModules.count)）", palette: p)
+                        LuminaCard(cornerRadius: 20, padding: 14) {
+                            if normalModules.isEmpty {
+                                Text("其余应用已全部置顶或折叠隐藏")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(p.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 6)
+                            } else {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(normalModules.enumerated()), id: \.element.id) { idx, mod in
+                                        normalRow(mod, palette: p)
+                                        if idx < normalModules.count - 1 {
+                                            Divider().overlay(p.cardBorder)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Folded / hidden section
+                        if !hiddenModules.isEmpty {
+                            sectionHeader("已折叠隐藏（\(hiddenModules.count)）", palette: p)
+                            LuminaCard(cornerRadius: 20, padding: 14) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(hiddenModules.enumerated()), id: \.element.id) { idx, mod in
+                                        hiddenRow(mod, palette: p)
+                                        if idx < hiddenModules.count - 1 {
+                                            Divider().overlay(p.cardBorder)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("应用页面管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if hasCustom {
+                        Button("重置默认") {
+                            HapticManager.keyTap(enabled: store.hapticEnabled)
+                            store.updateAppHubLayout(AppHubLayoutConfig())
+                        }
+                        .font(.system(size: 14))
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }.fontWeight(.bold)
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func sectionHeader(_ text: String, palette p: LuminaPalette) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundColor(p.textSecondary)
+            .padding(.horizontal, 4)
+    }
+
+    private func moduleIcon(_ mod: AppHubModuleId) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(hex: mod.iconBgHex))
+            Image(systemName: mod.symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(Color(hex: mod.accentHex))
+        }
+        .frame(width: 34, height: 34)
+    }
+
+    private func pinnedRow(_ mod: AppHubModuleId, index: Int, total: Int, palette p: LuminaPalette) -> some View {
+        HStack(spacing: 10) {
+            moduleIcon(mod)
+            Text(mod.title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(p.textPrimary)
+            Spacer()
+            if index > 0 {
+                Button {
+                    movePinned(mod, delta: -1)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(p.primary)
+                        .frame(width: 28, height: 28)
+                        .background(p.primarySoft)
+                        .clipShape(Circle())
+                }.buttonStyle(.plain)
+            }
+            if index < total - 1 {
+                Button {
+                    movePinned(mod, delta: 1)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(p.primary)
+                        .frame(width: 28, height: 28)
+                        .background(p.primarySoft)
+                        .clipShape(Circle())
+                }.buttonStyle(.plain)
+            }
+            Button {
+                unpinModule(mod)
+            } label: {
+                Text("取消置顶")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(p.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.surfaceElevated)
+                    .clipShape(Capsule())
+            }.buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func normalRow(_ mod: AppHubModuleId, palette p: LuminaPalette) -> some View {
+        HStack(spacing: 10) {
+            moduleIcon(mod)
+            Text(mod.title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(p.textPrimary)
+            Spacer()
+            Button {
+                pinModule(mod)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "pin.fill").font(.system(size: 10))
+                    Text("置顶").font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundColor(p.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(p.primarySoft)
+                .clipShape(Capsule())
+            }.buttonStyle(.plain)
+
+            Button {
+                hideModule(mod)
+            } label: {
+                Text("隐藏")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(p.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.surfaceElevated)
+                    .clipShape(Capsule())
+            }.buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func hiddenRow(_ mod: AppHubModuleId, palette p: LuminaPalette) -> some View {
+        HStack(spacing: 10) {
+            moduleIcon(mod).opacity(0.65)
+            Text(mod.title)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundColor(p.textSecondary)
+            Spacer()
+            Button {
+                unhideModule(mod, alsoPin: false)
+            } label: {
+                Text("显示")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(p.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.primarySoft)
+                    .clipShape(Capsule())
+            }.buttonStyle(.plain)
+
+            Button {
+                unhideModule(mod, alsoPin: true)
+            } label: {
+                Text("置顶")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(Color(hex: "#6D9C3B"))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(hex: "#ECF6E1"))
+                    .clipShape(Capsule())
+            }.buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func pinModule(_ mod: AppHubModuleId) {
+        HapticManager.keyTap(enabled: store.hapticEnabled)
+        var cfg = store.appHubLayout
+        cfg.hiddenIds.removeAll { $0 == mod.rawValue }
+        if !cfg.pinnedIds.contains(mod.rawValue) {
+            cfg.pinnedIds.append(mod.rawValue)
+        }
+        store.updateAppHubLayout(cfg)
+    }
+
+    private func unpinModule(_ mod: AppHubModuleId) {
+        HapticManager.keyTap(enabled: store.hapticEnabled)
+        var cfg = store.appHubLayout
+        cfg.pinnedIds.removeAll { $0 == mod.rawValue }
+        store.updateAppHubLayout(cfg)
+    }
+
+    private func movePinned(_ mod: AppHubModuleId, delta: Int) {
+        HapticManager.keyTap(enabled: store.hapticEnabled)
+        var cfg = store.appHubLayout
+        var cleanPinned = pinnedModules.map { $0.rawValue }
+        guard let idx = cleanPinned.firstIndex(of: mod.rawValue) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < cleanPinned.count else { return }
+        cleanPinned.swapAt(idx, target)
+        cfg.pinnedIds = cleanPinned
+        store.updateAppHubLayout(cfg)
+    }
+
+    private func hideModule(_ mod: AppHubModuleId) {
+        HapticManager.keyTap(enabled: store.hapticEnabled)
+        var cfg = store.appHubLayout
+        cfg.pinnedIds.removeAll { $0 == mod.rawValue }
+        if !cfg.hiddenIds.contains(mod.rawValue) {
+            cfg.hiddenIds.append(mod.rawValue)
+        }
+        store.updateAppHubLayout(cfg)
+    }
+
+    private func unhideModule(_ mod: AppHubModuleId, alsoPin: Bool) {
+        HapticManager.keyTap(enabled: store.hapticEnabled)
+        var cfg = store.appHubLayout
+        cfg.hiddenIds.removeAll { $0 == mod.rawValue }
+        if alsoPin && !cfg.pinnedIds.contains(mod.rawValue) {
+            cfg.pinnedIds.append(mod.rawValue)
+        }
+        store.updateAppHubLayout(cfg)
     }
 }

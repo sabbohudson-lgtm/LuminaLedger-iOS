@@ -165,7 +165,7 @@ struct HeynoteWidgetEntryView: View {
             Spacer(minLength: 2)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("本月支出")
+                Text(s.monthLabel == "全部汇总" ? "累计支出" : "本月支出")
                     .font(.system(size: 11))
                     .foregroundColor(p.textMuted)
                 Text(WidgetMoneyFmt.yuan(s.monthExpenseCents))
@@ -217,7 +217,7 @@ struct HeynoteWidgetEntryView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本月支出")
+                    Text(s.monthLabel == "全部汇总" ? "累计支出" : "本月支出")
                         .font(.system(size: 11))
                         .foregroundColor(p.textMuted)
                     Text(WidgetMoneyFmt.yuan(s.monthExpenseCents))
@@ -238,7 +238,7 @@ struct HeynoteWidgetEntryView: View {
                             .foregroundColor(s.budgetRemainingCents < 0 ? p.expense : p.textMuted)
                     }
                 } else {
-                    Text("本月收入 \(WidgetMoneyFmt.yuan(s.monthIncomeCents))")
+                    Text("\(s.monthLabel == "全部汇总" ? "累计收入" : "本月收入") \(WidgetMoneyFmt.yuan(s.monthIncomeCents))")
                         .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundColor(p.income)
                 }
@@ -328,7 +328,7 @@ struct HeynoteWidgetEntryView: View {
     private var lockRectangularView: some View {
         let s = entry.snapshot
         return VStack(alignment: .leading, spacing: 2) {
-            Text("Heynote · 本月支出")
+            Text("Heynote · \(s.monthLabel == "全部汇总" ? "累计支出" : "本月支出")")
                 .font(.system(size: 11, weight: .semibold))
                 .widgetAccentable()
             Text(WidgetMoneyFmt.yuan(s.monthExpenseCents))

@@ -1566,6 +1566,333 @@ struct CustomDateReminder: Codable, Equatable, Identifiable {
     var enabled: Bool = true
 }
 
+// MARK: - App Hub Layout Config (Cloud-Synced Pinned & Hidden Preferences)
+
+enum AppHubModuleId: String, CaseIterable, Codable, Identifiable, Hashable {
+    case assets = "assets"
+    case savings = "savings"
+    case anniversaries = "anniversaries"
+    case memos = "memos"
+    case expiry = "expiry"
+    case timeline = "timeline"
+    case goodItems = "goodItems"
+    case counting = "counting"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .assets: return "我的资产"
+        case .savings: return "存钱计划"
+        case .anniversaries: return "纪念日"
+        case .memos: return "备忘录"
+        case .expiry: return "会员与保质期"
+        case .timeline: return "时间线"
+        case .goodItems: return "好物清单"
+        case .counting: return "轻松计数"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .assets: return "laptopcomputer"
+        case .savings: return "banknote"
+        case .anniversaries: return "birthday.cake"
+        case .memos: return "note.text"
+        case .expiry: return "crown"
+        case .timeline: return "clock.arrow.circlepath"
+        case .goodItems: return "sparkles"
+        case .counting: return "plus.forwardslash.minus"
+        }
+    }
+
+    var accentHex: String {
+        switch self {
+        case .assets: return "#5A8BE8"
+        case .savings: return "#2FA37E"
+        case .anniversaries: return "#DC6E94"
+        case .memos: return "#D49046"
+        case .expiry: return "#7D6EE7"
+        case .timeline: return "#2F9EB2"
+        case .goodItems: return "#D97559"
+        case .counting: return "#6D9C3B"
+        }
+    }
+
+    var iconBgHex: String {
+        switch self {
+        case .assets: return "#E7F1FF"
+        case .savings: return "#E4F6EE"
+        case .anniversaries: return "#FDEBF1"
+        case .memos: return "#FEF3DC"
+        case .expiry: return "#EEEAFE"
+        case .timeline: return "#E3F5F8"
+        case .goodItems: return "#FDECE6"
+        case .counting: return "#ECF6E1"
+        }
+    }
+}
+
+struct AppHubLayoutConfig: Codable, Equatable {
+    var pinnedIds: [String] = []
+    var hiddenIds: [String] = []
+    var updatedAt: Int64 = 0
+
+    func isPinned(_ module: AppHubModuleId) -> Bool {
+        pinnedIds.contains(module.rawValue) && !hiddenIds.contains(module.rawValue)
+    }
+
+    func isHidden(_ module: AppHubModuleId) -> Bool {
+        hiddenIds.contains(module.rawValue)
+    }
+
+    var orderedVisibleModules: [AppHubModuleId] {
+        let hiddenSet = Set(hiddenIds)
+        var result: [AppHubModuleId] = []
+        for raw in pinnedIds {
+            if let m = AppHubModuleId(rawValue: raw), !hiddenSet.contains(raw), !result.contains(m) {
+                result.append(m)
+            }
+        }
+        for m in AppHubModuleId.allCases {
+            if !hiddenSet.contains(m.rawValue), !result.contains(m) {
+                result.append(m)
+            }
+        }
+        return result
+    }
+
+    var hiddenModules: [AppHubModuleId] {
+        let hiddenSet = Set(hiddenIds)
+        return AppHubModuleId.allCases.filter { hiddenSet.contains($0.rawValue) }
+    }
+
+    func encodedJson() -> String {
+        guard let data = try? JSONEncoder().encode(self),
+              let str = String(data: data, encoding: .utf8) else { return "{}" }
+        return str
+    }
+
+    static func decode(from json: String) -> AppHubLayoutConfig? {
+        guard let data = json.data(using: .utf8),
+              let cfg = try? JSONDecoder().decode(AppHubLayoutConfig.self, from: data) else { return nil }
+        return cfg
+    }
+}
+
+struct CloudAppHubConfig: Codable, Equatable {
+    var userId: String?
+    var appHubLayoutJson: String
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case appHubLayoutJson = "app_hub_layout_json"
+        case updatedAt = "updated_at"
+    }
+}
+
+// MARK: - 轻松计数（聚餐 / 自助餐多人独立计数）
+
+struct CountingItem: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var unitPriceCents: Int64
+    var quantity: Int
+
+    var subtotalCents: Int64 {
+        max(0, unitPriceCents) * Int64(max(0, quantity))
+    }
+}
+
+struct CountingParticipant: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var items: [CountingItem]
+
+    var totalQuantity: Int {
+        items.reduce(0) { $0 + max(0, $1.quantity) }
+    }
+
+    var totalCents: Int64 {
+        items.reduce(Int64(0)) { $0 + $1.subtotalCents }
+    }
+}
+
+struct CountingPreset: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var unitPriceCents: Int64
+    var colorHex: String
+
+    static let builtInPacks: [(title: String, subtitle: String, presets: [CountingPreset])] = [
+        (
+            "回转寿司盘价",
+            "按盘子颜色一键 +1",
+            [
+                CountingPreset(id: "pr_sushi_y", name: "黄盘", unitPriceCents: 800, colorHex: "#D49046"),
+                CountingPreset(id: "pr_sushi_r", name: "红盘", unitPriceCents: 1200, colorHex: "#DC6E94"),
+                CountingPreset(id: "pr_sushi_b", name: "蓝盘", unitPriceCents: 1800, colorHex: "#5A8BE8"),
+                CountingPreset(id: "pr_sushi_g", name: "金盘", unitPriceCents: 2800, colorHex: "#7D6EE7")
+            ]
+        ),
+        (
+            "烧烤撸串",
+            "常见串价快捷加签",
+            [
+                CountingPreset(id: "pr_bbq_v", name: "素串", unitPriceCents: 300, colorHex: "#2FA37E"),
+                CountingPreset(id: "pr_bbq_m", name: "肉串", unitPriceCents: 500, colorHex: "#D97559"),
+                CountingPreset(id: "pr_bbq_s", name: "大串/海鲜", unitPriceCents: 1000, colorHex: "#5A8BE8"),
+                CountingPreset(id: "pr_bbq_d", name: "饮品/啤酒", unitPriceCents: 800, colorHex: "#D49046")
+            ]
+        ),
+        (
+            "火锅自助",
+            "涮肉配菜快捷加份",
+            [
+                CountingPreset(id: "pr_hp_beef", name: "肥牛卷", unitPriceCents: 3800, colorHex: "#DC6E94"),
+                CountingPreset(id: "pr_hp_tripe", name: "毛肚", unitPriceCents: 4200, colorHex: "#D97559"),
+                CountingPreset(id: "pr_hp_shrimp", name: "虾滑", unitPriceCents: 3600, colorHex: "#5A8BE8"),
+                CountingPreset(id: "pr_hp_veg", name: "素菜拼盘", unitPriceCents: 1800, colorHex: "#6D9C3B")
+            ]
+        ),
+        (
+            "无限自助纯计件",
+            "单价 ¥0，只记录吃了几盘",
+            [
+                CountingPreset(id: "pr_bf_meat", name: "肉盘", unitPriceCents: 0, colorHex: "#DC6E94"),
+                CountingPreset(id: "pr_bf_sea", name: "海鲜", unitPriceCents: 0, colorHex: "#2F9EB2"),
+                CountingPreset(id: "pr_bf_des", name: "甜品", unitPriceCents: 0, colorHex: "#D49046"),
+                CountingPreset(id: "pr_bf_drk", name: "饮品", unitPriceCents: 0, colorHex: "#6D9C3B")
+            ]
+        )
+    ]
+}
+
+struct CountingSession: Codable, Equatable, Identifiable {
+    var id: String
+    var userId: String
+    var title: String
+    var sessionDate: String
+    var status: String // "ACTIVE" or "FINISHED"
+    var participantsJson: String
+    var presetsJson: String
+    var note: String
+    var createdAt: Int64
+    var updatedAt: Int64
+    var deletedAt: Int64?
+
+    var isFinished: Bool { status == "FINISHED" }
+
+    var participants: [CountingParticipant] {
+        guard let data = participantsJson.data(using: .utf8),
+              let list = try? JSONDecoder().decode([CountingParticipant].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    var presets: [CountingPreset] {
+        guard let data = presetsJson.data(using: .utf8),
+              let list = try? JSONDecoder().decode([CountingPreset].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    var totalPeople: Int { participants.count }
+    var totalQuantity: Int { participants.reduce(0) { $0 + $1.totalQuantity } }
+    var totalCents: Int64 { participants.reduce(Int64(0)) { $0 + $1.totalCents } }
+
+    var averagePerPersonCents: Int64 {
+        let count = participants.count
+        guard count > 0 else { return 0 }
+        return Int64((Double(totalCents) / Double(count)).rounded())
+    }
+
+    /// All unique (name, unitPriceCents) dishes already ordered at this table for 1-tap reuse
+    var tableDishCatalog: [(name: String, unitPriceCents: Int64)] {
+        var seen = Set<String>()
+        var out: [(name: String, unitPriceCents: Int64)] = []
+        for person in participants {
+            for item in person.items {
+                let key = "\(item.name)|\(item.unitPriceCents)"
+                if seen.insert(key).inserted {
+                    out.append((item.name, item.unitPriceCents))
+                }
+            }
+        }
+        return out
+    }
+
+    static func encodeParticipants(_ list: [CountingParticipant]) -> String {
+        guard let data = try? JSONEncoder().encode(list),
+              let str = String(data: data, encoding: .utf8) else { return "[]" }
+        return str
+    }
+
+    static func encodePresets(_ list: [CountingPreset]) -> String {
+        guard let data = try? JSONEncoder().encode(list),
+              let str = String(data: data, encoding: .utf8) else { return "[]" }
+        return str
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userId = "user_id"
+        case title
+        case sessionDate = "session_date"
+        case status
+        case participantsJson = "participants_json"
+        case presetsJson = "presets_json"
+        case note
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String = "",
+        userId: String = "",
+        title: String,
+        sessionDate: String = LuminaFormat.todayYmd(),
+        status: String = "ACTIVE",
+        participantsJson: String = "[]",
+        presetsJson: String = "[]",
+        note: String = "",
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.userId = userId
+        self.title = title
+        self.sessionDate = sessionDate
+        self.status = status
+        self.participantsJson = participantsJson
+        self.presetsJson = presetsJson
+        self.note = note
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? "轻松计数"
+        self.sessionDate = (try? c.decode(String.self, forKey: .sessionDate)) ?? LuminaFormat.todayYmd()
+        self.status = (try? c.decode(String.self, forKey: .status)) ?? "ACTIVE"
+        self.participantsJson = (try? c.decode(String.self, forKey: .participantsJson)) ?? "[]"
+        self.presetsJson = (try? c.decode(String.self, forKey: .presetsJson)) ?? "[]"
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
+}
+
 // MARK: - Sync & Snapshot Containers
 
 private struct LossyDecodableList<Element: Decodable>: Decodable {
@@ -1602,6 +1929,8 @@ struct SyncPayload: Codable {
     var timelineEvents: [TimelineEvent] = []
     var todoTasks: [TodoTask] = []
     var goodItems: [GoodItem] = []
+    var countingSessions: [CountingSession] = []
+    var appHubConfig: CloudAppHubConfig? = nil
 
     init(
         accounts: [Account] = [],
@@ -1617,7 +1946,9 @@ struct SyncPayload: Codable {
         expiryItems: [ExpiryItem] = [],
         timelineEvents: [TimelineEvent] = [],
         todoTasks: [TodoTask] = [],
-        goodItems: [GoodItem] = []
+        goodItems: [GoodItem] = [],
+        countingSessions: [CountingSession] = [],
+        appHubConfig: CloudAppHubConfig? = nil
     ) {
         self.accounts = accounts
         self.categories = categories
@@ -1633,6 +1964,8 @@ struct SyncPayload: Codable {
         self.timelineEvents = timelineEvents
         self.todoTasks = todoTasks
         self.goodItems = goodItems
+        self.countingSessions = countingSessions
+        self.appHubConfig = appHubConfig
     }
 
     init(from decoder: Decoder) throws {
@@ -1651,6 +1984,8 @@ struct SyncPayload: Codable {
         timelineEvents = (try? c.decode(LossyDecodableList<TimelineEvent>.self, forKey: .timelineEvents))?.elements ?? []
         todoTasks = (try? c.decode(LossyDecodableList<TodoTask>.self, forKey: .todoTasks))?.elements ?? []
         goodItems = (try? c.decode(LossyDecodableList<GoodItem>.self, forKey: .goodItems))?.elements ?? []
+        countingSessions = (try? c.decode(LossyDecodableList<CountingSession>.self, forKey: .countingSessions))?.elements ?? []
+        appHubConfig = try? c.decodeIfPresent(CloudAppHubConfig.self, forKey: .appHubConfig)
     }
 }
 
@@ -1669,6 +2004,7 @@ struct LedgerSnapshot: Equatable {
     var timelineEvents: [TimelineEvent] = []
     var todoTasks: [TodoTask] = []
     var goodItems: [GoodItem] = []
+    var countingSessions: [CountingSession] = []
 }
 
 struct DailyReminderConfig: Codable, Equatable {

@@ -46,6 +46,7 @@ final class AppStore: ObservableObject {
     @Published var dailyReminder: DailyReminderConfig = DailyReminderConfig()
     @Published var moduleReminderConfig: AppModuleReminderConfig = AppModuleReminderConfig()
     @Published var customReminders: [CustomDateReminder] = []
+    @Published var appHubLayout: AppHubLayoutConfig = AppHubLayoutConfig()
 
     @Published var isSyncing: Bool = false
     @Published var banner: ToastBannerItem? = nil
@@ -59,7 +60,7 @@ final class AppStore: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var pendingAutoSync: Bool = false
     private var pendingForceFullPull: Bool = false
-    private let currentSyncSchemaVersion: Int = 5
+    private let currentSyncSchemaVersion: Int = 6
 
     var activeLedger: LedgerBook? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -88,6 +89,7 @@ final class AppStore: ObservableObject {
         dailyReminder = prefs.dailyReminder
         moduleReminderConfig = prefs.moduleReminderConfig
         customReminders = prefs.customReminders
+        appHubLayout = prefs.appHubLayoutConfig
         savedAccounts = prefs.savedAccounts
 
         let token = prefs.authToken
@@ -117,10 +119,13 @@ final class AppStore: ObservableObject {
 
     func pushWidgetSnapshot() {
         let curYm = LuminaFormat.currentYm()
-        let monthTxs = snapshot.transactions.filter { !$0.excluded && LuminaFormat.ym(fromMs: $0.occurredAt) == curYm }
-        let exp = monthTxs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
-        let inc = monthTxs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
-        let totalBudget = snapshot.budgets.first(where: { $0.yearMonth == curYm && $0.categoryId == nil })?.limitCents ?? 0
+        let isAllTime = activeLedger?.isAllTimeDisplay == true
+        let scopedTxs = isAllTime
+            ? snapshot.transactions.filter { !$0.excluded }
+            : snapshot.transactions.filter { !$0.excluded && LuminaFormat.ym(fromMs: $0.occurredAt) == curYm }
+        let exp = scopedTxs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let inc = scopedTxs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
+        let totalBudget = isAllTime ? 0 : (snapshot.budgets.first(where: { $0.yearMonth == curYm && $0.categoryId == nil })?.limitCents ?? 0)
         let remaining = totalBudget > 0 ? (totalBudget - exp) : 0
         let ratio = totalBudget > 0 ? max(0.0, min(1.0, Double(remaining) / Double(totalBudget))) : 1.0
 
@@ -134,7 +139,7 @@ final class AppStore: ObservableObject {
             WidgetSharedSnapshot(
                 ledgerName: activeLedger?.name ?? "默认账本",
                 themeStyleRaw: themeStyle.rawValue,
-                monthLabel: LuminaFormat.ymDisplay(curYm),
+                monthLabel: isAllTime ? "全部汇总" : LuminaFormat.ymDisplay(curYm),
                 monthExpenseCents: exp,
                 monthIncomeCents: inc,
                 monthBudgetLimitCents: totalBudget,
@@ -241,6 +246,8 @@ final class AppStore: ObservableObject {
         prefs.setLastSyncAtMs(0)
         db.replaceLedgers(list)
         savedAccounts = prefs.savedAccounts
+        appHubLayout = AppHubLayoutConfig()
+        prefs.appHubLayoutConfig = AppHubLayoutConfig()
         currentUser = user
         isLoggedIn = true
         ledgers = list
@@ -258,6 +265,8 @@ final class AppStore: ObservableObject {
         activeLedgerId = ""
         friendsState = FriendsState()
         snapshot = LedgerSnapshot()
+        appHubLayout = AppHubLayoutConfig()
+        prefs.appHubLayoutConfig = AppHubLayoutConfig()
         savedAccounts = prefs.savedAccounts
     }
 
@@ -280,7 +289,14 @@ final class AppStore: ObservableObject {
             let sinceForPull: Int64 = effectiveFullPull ? 0 : lastSync
             // 60-second safety overlap prevents minor device clock skew from skipping freshly saved local changes
             let localSince: Int64 = lastSync > 60_000 ? lastSync - 60_000 : 0
-            let localChanges = db.getChangesSince(localSince)
+            var localChanges = db.getChangesSince(localSince)
+            if appHubLayout.updatedAt > 0 {
+                localChanges.appHubConfig = CloudAppHubConfig(
+                    userId: currentUser?.id,
+                    appHubLayoutJson: appHubLayout.encodedJson(),
+                    updatedAt: appHubLayout.updatedAt
+                )
+            }
             let prevLedgerIds = Set(ledgers.map { $0.id })
 
             let res = try await api.sync(token: token, lastSyncAt: sinceForPull, changes: localChanges)
@@ -305,6 +321,13 @@ final class AppStore: ObservableObject {
             }
             if let changes = res.changes {
                 db.applyRemoteChanges(changes)
+                if let remoteCfg = changes.appHubConfig,
+                   remoteCfg.updatedAt >= appHubLayout.updatedAt,
+                   var decoded = AppHubLayoutConfig.decode(from: remoteCfg.appHubLayoutJson) {
+                    decoded.updatedAt = remoteCfg.updatedAt
+                    appHubLayout = decoded
+                    prefs.appHubLayoutConfig = decoded
+                }
             }
 
             if hasNewLedger && sinceForPull > 0 {
@@ -367,6 +390,54 @@ final class AppStore: ObservableObject {
         themeStyle = style
         prefs.themeStyleRaw = style.rawValue
         pushWidgetSnapshot()
+    }
+
+    func updateAppHubLayout(_ config: AppHubLayoutConfig) {
+        var next = config
+        next.updatedAt = Date.nowMs
+        appHubLayout = next
+        prefs.appHubLayoutConfig = next
+        triggerBackgroundSync()
+    }
+
+    // MARK: - 轻松计数 CRUD（独立于账本切换，云端跨设备同步）
+
+    func saveCountingSession(_ session: CountingSession, silent: Bool = false) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        let isEdit = !session.id.isEmpty
+        let prev = isEdit ? snapshot.countingSessions.first(where: { $0.id == session.id }) : nil
+        let finalRow = CountingSession(
+            id: isEdit ? session.id : LuminaFormat.genId("cnt"),
+            userId: uid,
+            title: session.title.trimmingCharacters(in: .whitespaces).isEmpty ? "轻松计数" : session.title.trimmingCharacters(in: .whitespaces),
+            sessionDate: session.sessionDate.isEmpty ? LuminaFormat.todayYmd() : session.sessionDate,
+            status: session.status == "FINISHED" ? "FINISHED" : "ACTIVE",
+            participantsJson: session.participantsJson,
+            presetsJson: session.presetsJson,
+            note: session.note.trimmingCharacters(in: .whitespaces),
+            createdAt: prev?.createdAt ?? now,
+            updatedAt: now,
+            deletedAt: nil
+        )
+        db.upsert(table: .countingSessions, id: finalRow.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: finalRow)
+        reloadSnapshot()
+        if !silent {
+            showToast(isEdit ? "计数场次已更新" : "已新建计数场次")
+        }
+        triggerBackgroundSync()
+    }
+
+    func deleteCountingSession(_ id: String) {
+        guard let prev = snapshot.countingSessions.first(where: { $0.id == id }) else { return }
+        let now = Date.nowMs
+        var deleted = prev
+        deleted.deletedAt = now
+        deleted.updatedAt = now
+        db.upsert(table: .countingSessions, id: id, scopeId: prev.userId, updatedAt: now, deletedAt: now, value: deleted)
+        reloadSnapshot()
+        showToast("已删除计数场次")
+        triggerBackgroundSync()
     }
 
     func setHapticEnabled(_ enabled: Bool) {

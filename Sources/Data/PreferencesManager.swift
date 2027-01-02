@@ -29,6 +29,7 @@ final class PreferencesManager {
         static let dailyReminder = "lumina_ios_daily_reminder"
         static let moduleReminderConfig = "lumina_ios_module_reminder_config"
         static let customReminders = "lumina_ios_custom_reminders"
+        static let appHubLayoutConfig = "lumina_ios_app_hub_layout_v1"
     }
 
     var authToken: String {
@@ -228,6 +229,21 @@ final class PreferencesManager {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 defaults.set(data, forKey: Keys.customReminders)
+            }
+        }
+    }
+
+    var appHubLayoutConfig: AppHubLayoutConfig {
+        get {
+            guard let data = defaults.data(forKey: Keys.appHubLayoutConfig),
+                  let cfg = try? JSONDecoder().decode(AppHubLayoutConfig.self, from: data) else {
+                return AppHubLayoutConfig()
+            }
+            return cfg
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.appHubLayoutConfig)
             }
         }
     }
