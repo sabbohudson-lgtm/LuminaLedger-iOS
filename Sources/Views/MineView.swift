@@ -7,12 +7,16 @@ struct MineView: View {
     let onQuickAdd: (Date?, Bool) -> Void
     let onEditTransaction: (LedgerTransaction) -> Void
     let onNavigateToBudgets: () -> Void
+    var onOpenSmartText: () -> Void = {}
+    var onOpenScreenshotOCR: () -> Void = {}
 
     @State private var showProfileSheet = false
     @State private var showAccountSheet = false
     @State private var showStyleSheet = false
     @State private var showCustomBgSheet = false
     @State private var showReminderSheet = false
+    @State private var showRecycleBinSheet = false
+    @State private var showShortcutsGuideSheet = false
     @State private var showAboutAlert = false
 
     @State private var showStats = false
@@ -128,11 +132,18 @@ struct MineView: View {
                     LuminaCard(cornerRadius: 22, padding: 14) {
                         VStack(spacing: 0) {
                             let activeCustomCnt = store.customReminders.filter { $0.enabled && $0.triggerAtMillis > Date.nowMs }.count
+                            let mod = store.moduleReminderConfig
+                            let activeModCnt = [
+                                mod.recurringBillEnabled, mod.budgetAlertEnabled, mod.reimburseWeeklyEnabled,
+                                mod.expiryEnabled, mod.savingsWeeklyEnabled, mod.timelineTodoEnabled,
+                                mod.assetAnniversaryEnabled, mod.goodItemRestockEnabled
+                            ].filter { $0 }.count
                             let remSub: String = {
                                 var parts: [String] = []
                                 if store.dailyReminder.enabled { parts.append("每天 \(store.dailyReminder.formattedTime)") }
-                                if activeCustomCnt > 0 { parts.append("\(activeCustomCnt) 条自定义日期提醒") }
-                                return parts.isEmpty ? "管理每日提醒与自定义日期提醒" : parts.joined(separator: " · ")
+                                if activeModCnt > 0 { parts.append("\(activeModCnt) 项智能提醒") }
+                                if activeCustomCnt > 0 { parts.append("\(activeCustomCnt) 条自定义") }
+                                return parts.isEmpty ? "管理每日记账、全模块与自定义日期提醒" : parts.joined(separator: " · ")
                             }()
                             settingsRow(
                                 symbol: "bell.badge",
@@ -196,6 +207,29 @@ struct MineView: View {
                             Divider().overlay(p.cardBorder)
 
                             settingsRow(
+                                symbol: "sparkles",
+                                tint: Color(hex: "#7B7AF7"),
+                                title: "快捷指令与智能记账",
+                                subtitle: "轻点背面截屏识数 · 长按「+」一句话记账 · 桌面小组件"
+                            ) {
+                                showShortcutsGuideSheet = true
+                            }
+                            Divider().overlay(p.cardBorder)
+
+                            settingsRow(
+                                symbol: "trash.slash",
+                                tint: Color(hex: "#5A8BE8"),
+                                title: "最近删除",
+                                subtitle: store.recycleBinItems.isEmpty
+                                    ? "30 天回收站 · 暂无误删记录"
+                                    : "30 天内可一键恢复 · 共 \(store.recycleBinItems.count) 条"
+                            ) {
+                                store.refreshRecycleBin()
+                                showRecycleBinSheet = true
+                            }
+                            Divider().overlay(p.cardBorder)
+
+                            settingsRow(
                                 symbol: "info.circle",
                                 tint: p.primary,
                                 title: "关于我们",
@@ -210,14 +244,44 @@ struct MineView: View {
         }
         .sheet(isPresented: $showProfileSheet) { ProfileEditorSheet() }
         .sheet(isPresented: $showAccountSheet) { AccountSettingsSheet() }
-        .sheet(isPresented: $showStyleSheet) { StylePickerSheet(onOpenCustomBg: { showCustomBgSheet = true }) }
+        .sheet(isPresented: $showStyleSheet) {
+            StylePickerSheet(onOpenCustomBg: {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    showCustomBgSheet = true
+                }
+            })
+        }
         .sheet(isPresented: $showCustomBgSheet) { CustomBackgroundSheet() }
         .sheet(isPresented: $showReminderSheet) { ReminderSettingsSheet() }
-        .fullScreenCover(isPresented: $showStats) { BillStatisticsView(onEditTransaction: { showStats = false; onEditTransaction($0) }) }
+        .sheet(isPresented: $showRecycleBinSheet) { RecycleBinSheet() }
+        .sheet(isPresented: $showShortcutsGuideSheet) {
+            ShortcutsGuideSheet(
+                onTrySmartText: onOpenSmartText,
+                onTryScreenshotOCR: onOpenScreenshotOCR
+            )
+        }
+        .fullScreenCover(isPresented: $showStats) {
+            BillStatisticsView(onEditTransaction: { tx in
+                showStats = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    onEditTransaction(tx)
+                }
+            })
+        }
         .fullScreenCover(isPresented: $showCalendar) {
             BillCalendarView(
-                onEditTransaction: { showCalendar = false; onEditTransaction($0) },
-                onQuickAddForDate: { date, isMilkTea in showCalendar = false; onQuickAdd(date, isMilkTea) }
+                onEditTransaction: { tx in
+                    showCalendar = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        onEditTransaction(tx)
+                    }
+                },
+                onQuickAddForDate: { date, isMilkTea in
+                    showCalendar = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        onQuickAdd(date, isMilkTea)
+                    }
+                }
             )
         }
         .fullScreenCover(isPresented: $showCategories) { CategoryManagerView() }
@@ -232,9 +296,11 @@ struct MineView: View {
     @ViewBuilder
     private func profileAvatar(_ urlStr: String?, size: CGFloat) -> some View {
         let p = store.themeStyle.palette
-        if let raw = urlStr, raw.hasPrefix("http"), let url = URL(string: raw) {
-            AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { p.primarySoft }
-                .frame(width: size, height: size).clipShape(Circle())
+        if let raw = urlStr, raw.hasPrefix("http") {
+            CachedRemoteImage(urlString: raw) {
+                p.primarySoft
+            }
+            .frame(width: size, height: size).clipShape(Circle())
         } else {
             ZStack {
                 Circle().fill(LinearGradient(colors: [p.primaryLight, p.primary], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -290,6 +356,121 @@ struct MineView: View {
     }
 }
 
+// MARK: - 30-Day Recycle Bin Sheet
+
+private struct RecycleBinSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedKind: RecycleItemKind? = nil
+
+    private var filtered: [RecycleBinEntry] {
+        guard let k = selectedKind else { return store.recycleBinItems }
+        return store.recycleBinItems.filter { $0.kind == k }
+    }
+
+    var body: some View {
+        let p = store.themeStyle.palette
+        NavigationStack {
+            VStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        filterChip("全部(\(store.recycleBinItems.count))", active: selectedKind == nil) { selectedKind = nil }
+                        ForEach(RecycleItemKind.allCases) { kind in
+                            filterChip(kind.label, active: selectedKind == kind) { selectedKind = kind }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
+
+                if filtered.isEmpty {
+                    Spacer()
+                    VStack(spacing: 8) {
+                        Image(systemName: "trash.slash")
+                            .font(.system(size: 34))
+                            .foregroundColor(p.textMuted.opacity(0.6))
+                        Text("30 天回收站空空如也")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(p.textSecondary)
+                    }
+                    Spacer()
+                } else {
+                    List {
+                        ForEach(filtered) { entry in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(entry.kind.label)
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundColor(badgeColor(entry.kind, palette: p))
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(badgeColor(entry.kind, palette: p).opacity(0.14))
+                                            .clipShape(Capsule())
+                                        Text(entry.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(p.textPrimary)
+                                            .lineLimit(1)
+                                    }
+                                    let detailLine = entry.amountText.map { "\($0) · \(entry.subtitle)" } ?? entry.subtitle
+                                    Text(detailLine)
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundColor(p.textMuted)
+                                        .lineLimit(1)
+                                    Text("剩余保留 \(entry.daysRemaining) 天")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(entry.daysRemaining <= 5 ? p.expense : p.textMuted)
+                                }
+                                Spacer()
+                                Button {
+                                    HapticManager.confirm(enabled: store.hapticEnabled)
+                                    store.restoreRecycleItem(entry)
+                                } label: {
+                                    Text("恢复")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(Color(hex: "#16A37A"))
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                        .background(Color(hex: "#E4F6EE"))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("最近删除（30 天）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+
+    private func filterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        let p = store.themeStyle.palette
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: active ? .bold : .medium))
+                .foregroundColor(active ? .white : p.textSecondary)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(active ? p.primary : p.surfaceElevated)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func badgeColor(_ kind: RecycleItemKind, palette: LuminaPalette) -> Color {
+        switch kind {
+        case .transaction: return palette.primary
+        case .memo: return Color(hex: "#D49046")
+        case .anniversary: return Color(hex: "#DC6E94")
+        case .asset: return Color(hex: "#5A8BE8")
+        }
+    }
+}
+
 // MARK: - Profile Editor + ImgBB Avatar Upload
 
 private struct ProfileEditorSheet: View {
@@ -307,9 +488,11 @@ private struct ProfileEditorSheet: View {
                 Section("头像") {
                     PhotosPicker(selection: $pickerItem, matching: .images) {
                         HStack(spacing: 14) {
-                            if let raw = avatarUrl, let url = URL(string: raw) {
-                                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
-                                    .frame(width: 52, height: 52).clipShape(Circle())
+                            if let raw = avatarUrl, raw.hasPrefix("http") {
+                                CachedRemoteImage(urlString: raw) {
+                                    Color.gray.opacity(0.2)
+                                }
+                                .frame(width: 52, height: 52).clipShape(Circle())
                             } else {
                                 Circle().fill(store.themeStyle.palette.primarySoft).frame(width: 52, height: 52)
                                     .overlay(Image(systemName: "person.fill").foregroundColor(store.themeStyle.palette.primary))
@@ -325,6 +508,7 @@ private struct ProfileEditorSheet: View {
                                let ui = UIImage(data: data),
                                let jpeg = ui.jpegData(compressionQuality: 0.72),
                                let url = try? await store.uploadImageBase64(jpeg.base64EncodedString()) {
+                                LocalImageCache.shared.store(data: jpeg, forKey: url)
                                 avatarUrl = url
                             }
                             uploading = false
@@ -475,7 +659,7 @@ private struct CustomBackgroundSheet: View {
             VStack(spacing: 16) {
                 // Live Preview Card
                 ZStack {
-                    if let path = store.customBgPath, let ui = UIImage(contentsOfFile: path) {
+                    if let path = store.customBgPath, let ui = LocalImageCache.shared.localFileImage(path: path) {
                         Image(uiImage: ui).resizable().scaledToFill()
                         p.background.opacity(store.customBgVeilAlpha)
                     } else {
@@ -557,6 +741,8 @@ private struct ReminderSettingsSheet: View {
     @State private var enabled = false
     @State private var timeDate = Date()
     @State private var message = ""
+    @State private var modCfg = AppModuleReminderConfig()
+    @State private var pendingDeleteCustom: CustomDateReminder? = nil
 
     @State private var showAddCustom = false
     @State private var customTitle = ""
@@ -573,6 +759,27 @@ private struct ReminderSettingsSheet: View {
                         DatePicker("提醒时间", selection: $timeDate, displayedComponents: .hourAndMinute)
                         TextField("提醒文案", text: $message)
                     }
+                }
+
+                Section {
+                    Toggle("周期账单与分期到期", isOn: $modCfg.recurringBillEnabled)
+                    if modCfg.recurringBillEnabled {
+                        Stepper("提前 \(modCfg.recurringDaysBefore) 天提醒", value: $modCfg.recurringDaysBefore, in: 0...7)
+                    }
+                    Toggle("月度预算超支预警（达 85%）", isOn: $modCfg.budgetAlertEnabled)
+                    Toggle("待报销账单每周提醒（周五）", isOn: $modCfg.reimburseWeeklyEnabled)
+                    Toggle("会员与商品保质期到期", isOn: $modCfg.expiryEnabled)
+                    if modCfg.expiryEnabled {
+                        Stepper("到期前 \(modCfg.expiryDaysBefore) 天提醒", value: $modCfg.expiryDaysBefore, in: 0...14)
+                    }
+                    Toggle("存钱计划每周温柔打卡（周日）", isOn: $modCfg.savingsWeeklyEnabled)
+                    Toggle("时间线日程与待办晚间复盘", isOn: $modCfg.timelineTodoEnabled)
+                    Toggle("我的资产陪伴周年纪念", isOn: $modCfg.assetAnniversaryEnabled)
+                    Toggle("好物清单每月初补货巡检", isOn: $modCfg.goodItemRestockEnabled)
+                } header: {
+                    Text("全模块智能提醒")
+                } footer: {
+                    Text("纪念日（支持提前 X 天 Y 小时）与备忘录的精准定时提醒会自动按条触发。")
                 }
 
                 Section {
@@ -605,7 +812,7 @@ private struct ReminderSettingsSheet: View {
                                 ))
                                 .labelsHidden()
                                 Button(role: .destructive) {
-                                    store.deleteCustomReminder(item.id)
+                                    pendingDeleteCustom = item
                                 } label: {
                                     Image(systemName: "trash").font(.caption)
                                 }
@@ -682,6 +889,7 @@ private struct ReminderSettingsSheet: View {
                                 message: message.isEmpty ? "随手一记，记录今天的每一笔收支吧" : message
                             )
                         )
+                        store.updateModuleReminderConfig(modCfg)
                         dismiss()
                     }.fontWeight(.bold)
                 }
@@ -689,10 +897,23 @@ private struct ReminderSettingsSheet: View {
             .onAppear {
                 enabled = store.dailyReminder.enabled
                 message = store.dailyReminder.message
+                modCfg = store.moduleReminderConfig
                 var comp = Calendar.current.dateComponents([.year, .month, .day], from: Date())
                 comp.hour = store.dailyReminder.hour
                 comp.minute = store.dailyReminder.minute
                 if let d = Calendar.current.date(from: comp) { timeDate = d }
+            }
+            .alert("确认删除这条自定义提醒？", isPresented: Binding(
+                get: { pendingDeleteCustom != nil },
+                set: { if !$0 { pendingDeleteCustom = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingDeleteCustom = nil }
+                Button("确认删除", role: .destructive) {
+                    if let c = pendingDeleteCustom { store.deleteCustomReminder(c.id) }
+                    pendingDeleteCustom = nil
+                }
+            } message: {
+                Text("删除后将不再推送该条提醒。")
             }
         }
         .presentationDetents([.large])

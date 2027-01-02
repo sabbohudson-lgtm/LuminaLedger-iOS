@@ -27,6 +27,8 @@ struct HomeView: View {
     @State private var showSearch = false
     @State private var searchQuery = ""
     @State private var viewingTx: LedgerTransaction? = nil
+    @State private var pendingDeleteTx: LedgerTransaction? = nil
+    @State private var pendingReimburseTx: LedgerTransaction? = nil
 
     private var catMap: [String: Category] {
         Dictionary(uniqueKeysWithValues: store.snapshot.categories.map { ($0.id, $0) })
@@ -61,28 +63,33 @@ struct HomeView: View {
 
     private var trendPoints: [TrendDataPoint] {
         if isAllTime {
-            // Aggregate chronologically across all active months
             let grouped = Dictionary(grouping: statTxs, by: { LuminaFormat.ym(fromMs: $0.occurredAt) })
             let yms = grouped.keys.sorted()
             guard !yms.isEmpty else { return [] }
-            let vals: [Double] = yms.map { ym in
+            let vals: [(String, Double)] = yms.map { ym in
                 let list = grouped[ym] ?? []
+                let val: Double
                 switch chartTab {
                 case .expense:
-                    return Double(list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }) / 100.0
+                    val = Double(list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }) / 100.0
                 case .income:
-                    return Double(list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }) / 100.0
+                    val = Double(list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }) / 100.0
                 case .balance:
                     let inc = list.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
                     let exp = list.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
-                    return max(0, Double(inc - exp) / 100.0)
+                    val = max(0, Double(inc - exp) / 100.0)
                 }
+                return (LuminaFormat.monthBadge(ym), val)
             }
             if vals.count == 1 {
-                return [TrendDataPoint(xFraction: 0.5, value: vals[0])]
+                return [
+                    TrendDataPoint(xFraction: 0.0, value: 0.0, label: "起"),
+                    TrendDataPoint(xFraction: 0.5, value: vals[0].1, label: vals[0].0),
+                    TrendDataPoint(xFraction: 1.0, value: 0.0, label: "今")
+                ]
             }
-            return vals.enumerated().map { idx, v in
-                TrendDataPoint(xFraction: Double(idx) / Double(vals.count - 1), value: v)
+            return vals.enumerated().map { idx, pair in
+                TrendDataPoint(xFraction: Double(idx) / Double(vals.count - 1), value: pair.1, label: pair.0)
             }
         }
         let days = LuminaFormat.daysInMonth(store.selectedMonth)
@@ -106,13 +113,82 @@ struct HomeView: View {
             for i in stride(from: 0, to: days, by: 2) {
                 running += daily[i]
                 if i + 1 < days { running += daily[i + 1] }
-                pts.append(TrendDataPoint(xFraction: Double(i) / Double(max(1, days - 1)), value: max(0, running)))
+                pts.append(TrendDataPoint(xFraction: Double(i) / Double(max(1, days - 1)), value: max(0, running), label: "\(i + 1)日"))
             }
             return pts
         }
-        return (0..<days).compactMap { i in
-            daily[i] > 0 ? TrendDataPoint(xFraction: Double(i) / Double(max(1, days - 1)), value: daily[i]) : nil
+        // Fix single-day / sparse-day curve: anchor start & end smoothly so even 1 day renders a full curve!
+        let active: [TrendDataPoint] = (0..<days).compactMap { i in
+            daily[i] > 0 ? TrendDataPoint(xFraction: Double(i) / Double(max(1, days - 1)), value: daily[i], label: "\(i + 1)日") : nil
         }
+        if active.isEmpty { return [] }
+        if active.count == 1 {
+            let only = active[0]
+            var out: [TrendDataPoint] = []
+            if only.xFraction > 0.04 { out.append(TrendDataPoint(xFraction: 0.0, value: 0.0, label: "1日")) }
+            out.append(only)
+            if only.xFraction < 0.96 { out.append(TrendDataPoint(xFraction: 1.0, value: 0.0, label: "\(days)日")) }
+            if out.count == 1 {
+                out.insert(TrendDataPoint(xFraction: 0.0, value: 0.0, label: "1日"), at: 0)
+            }
+            return out
+        }
+        var out = active
+        if let first = out.first, first.xFraction > 0.04 {
+            out.insert(TrendDataPoint(xFraction: 0.0, value: first.value * 0.35, label: "1日"), at: 0)
+        }
+        if let last = out.last, last.xFraction < 0.96 {
+            out.append(TrendDataPoint(xFraction: 1.0, value: last.value * 0.35, label: "\(days)日"))
+        }
+        return out
+    }
+
+    private struct ProjectedPendingItem: Identifiable {
+        let id: String
+        let bill: RecurringBill
+        let dueYmd: String
+        let tagLabel: String
+    }
+
+    private var projectedPendingBills: [ProjectedPendingItem] {
+        guard !isAllTime else { return [] }
+        let todayYmd = LuminaFormat.todayYmd()
+        let parts = store.selectedMonth.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 2 else { return [] }
+        let selY = parts[0], selM = parts[1]
+        let recordedRuleIds = Set(monthTxs.compactMap { $0.recurringRuleId })
+
+        return store.snapshot.recurringBills.compactMap { bill in
+            guard bill.isActive == 1 && !bill.isCompletedInstallment && !bill.isExpiredByEndDate else { return nil }
+            if recordedRuleIds.contains(bill.id) { return nil }
+            let nextYm = LuminaFormat.ym(fromMs: bill.nextRunAt)
+            if store.selectedMonth < nextYm { return nil }
+            let dueDay = LuminaFormat.resolveRecurringDayInMonth(
+                year: selY,
+                month: selM,
+                desiredDay: bill.dayOfPeriod,
+                shortMonthAdvanceDays: bill.shortMonthAdvanceDays
+            )
+            let dueYmd = String(format: "%04d-%02d-%02d", selY, selM, dueDay)
+            if dueYmd <= todayYmd { return nil }
+            if let end = bill.endDate?.nilIfBlank, dueYmd > end { return nil }
+
+            if bill.frequency == "INSTALLMENT" && bill.totalInstallments > 0 {
+                let nParts = nextYm.split(separator: "-").compactMap { Int($0) }
+                guard nParts.count == 2 else { return nil }
+                let diff = (selY - nParts[0]) * 12 + (selM - nParts[1])
+                let periodNum = bill.completedInstallments + 1 + max(0, diff)
+                if periodNum > bill.totalInstallments { return nil }
+                return ProjectedPendingItem(id: "\(bill.id)_\(dueYmd)", bill: bill, dueYmd: dueYmd, tagLabel: "分期第 \(periodNum)/\(bill.totalInstallments) 期")
+            } else if bill.frequency == "MONTHLY" || bill.frequency == "YEARLY" {
+                let customM = LuminaFormat.parseIntCsv(bill.customMonths, min: 1, max: 12)
+                if !customM.isEmpty && !customM.contains(selM) { return nil }
+                let nextM = Calendar.current.component(.month, from: Date(ms: bill.nextRunAt))
+                if bill.frequency == "YEARLY" && customM.isEmpty && selM != nextM { return nil }
+                return ProjectedPendingItem(id: "\(bill.id)_\(dueYmd)", bill: bill, dueYmd: dueYmd, tagLabel: "固定周期")
+            }
+            return nil
+        }.sorted { $0.dueYmd < $1.dueYmd }
     }
 
     private var breakdownRows: [(name: String, cents: Int64, pct: Double, color: Color)] {
@@ -266,8 +342,12 @@ struct HomeView: View {
                                 }
                             }
 
-                            LavenderAreaTrendChart(points: trendPoints, accent: chartTab == .income ? p.income : p.primary)
-                                .frame(height: 112)
+                            LavenderAreaTrendChart(
+                                points: trendPoints,
+                                accent: chartTab == .income ? p.income : (chartTab == .balance ? p.transfer : p.primary),
+                                hideAmounts: store.hideAmounts
+                            )
+                                .frame(height: 122)
 
                             if !isAllTime {
                                 HStack {
@@ -335,6 +415,11 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
+                    // 4.5 本月待入账计划（未来分期/周期自动预告）
+                    if !projectedPendingBills.isEmpty {
+                        pendingBillsCard
+                    }
+
                     // 5. 近期记录（按日期轻分组 + 当日小计，默认显示 15 条可折叠展开）
                     HStack {
                         Text("近期记录")
@@ -366,6 +451,14 @@ struct HomeView: View {
                                     Text(group.label)
                                         .font(.system(size: 12.5, weight: .bold))
                                         .foregroundColor(p.textSecondary)
+                                    if group.dateKey > LuminaFormat.todayYmd() {
+                                        Text("待入账")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundColor(Color(hex: "#4F46E5"))
+                                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                            .background(Color(hex: "#EEF2FF"))
+                                            .clipShape(Capsule())
+                                    }
                                     if !group.subtotal.isEmpty {
                                         Text("· \(group.subtotal)")
                                             .font(.system(size: 12).monospacedDigit())
@@ -403,6 +496,77 @@ struct HomeView: View {
         .sheet(isPresented: $showMonthPicker) { monthPickerSheet }
         .sheet(isPresented: $showSearch) { searchSheet }
         .sheet(item: $viewingTx) { tx in txDetailSheet(tx) }
+        .alert("确认删除这笔账单？", isPresented: Binding(
+            get: { pendingDeleteTx != nil },
+            set: { if !$0 { pendingDeleteTx = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteTx = nil }
+            Button("确认删除", role: .destructive) {
+                if let tx = pendingDeleteTx { store.deleteTransaction(tx.id) }
+                pendingDeleteTx = nil
+            }
+        } message: {
+            Text("删除后将同步回滚对应账户余额。")
+        }
+        .confirmationDialog("确认已完成报销？", isPresented: Binding(
+            get: { pendingReimburseTx != nil },
+            set: { if !$0 { pendingReimburseTx = nil } }
+        ), titleVisibility: .visible) {
+            Button("仅改状态，不改账单统计") {
+                if let tx = pendingReimburseTx { store.markTransactionReimbursed(tx.id, excludeFromStats: false) }
+                pendingReimburseTx = nil
+            }
+            Button("标记已报销并设为「不入账」") {
+                if let tx = pendingReimburseTx { store.markTransactionReimbursed(tx.id, excludeFromStats: true) }
+                pendingReimburseTx = nil
+            }
+            Button("取消", role: .cancel) { pendingReimburseTx = nil }
+        } message: {
+            Text("对应备忘录也会自动归入「已报销」分类。「不入账」将不计入收支统计并回滚账户余额。")
+        }
+    }
+
+    private var pendingBillsCard: some View {
+        let p = store.themeStyle.palette
+        let sumCents = projectedPendingBills.reduce(Int64(0)) { $0 + $1.bill.amountCents }
+        return LuminaCard(cornerRadius: 20, padding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("待入账")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(Color(hex: "#4F46E5"))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color(hex: "#EEF2FF"))
+                        .clipShape(Capsule())
+                    Text("本月计划待入账（\(projectedPendingBills.count) 笔）")
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary)
+                    Spacer()
+                    Text(LuminaFormat.yuan(sumCents, hidden: store.hideAmounts))
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .foregroundColor(Color(hex: "#4F46E5"))
+                }
+                ForEach(Array(projectedPendingBills.enumerated()), id: \.element.id) { idx, item in
+                    Button(action: onNavigateToStats) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.bill.title).font(.system(size: 13.5, weight: .medium)).foregroundColor(p.textPrimary).lineLimit(1)
+                                Text("\(item.dueYmd.replacingOccurrences(of: "-", with: ".")) · \(item.tagLabel) · 待入账")
+                                    .font(.system(size: 11).monospacedDigit()).foregroundColor(p.textMuted)
+                            }
+                            Spacer()
+                            Text("\(item.bill.type == "INCOME" ? "+" : "-")\(LuminaFormat.yuan(item.bill.amountCents, hidden: store.hideAmounts))")
+                                .font(.system(size: 14, weight: .bold).monospacedDigit())
+                                .foregroundColor(item.bill.type == "INCOME" ? p.income : Color(hex: "#4F46E5"))
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .buttonStyle(.plain)
+                    if idx < projectedPendingBills.count - 1 {
+                        Divider().overlay(p.cardBorder)
+                    }
+                }
+            }
+        }
     }
 
     private var heroWaveCard: some View {
@@ -482,14 +646,36 @@ struct HomeView: View {
         let amtColor = tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : (tx.txType == .transfer ? p.textSecondary : p.expense))
         let prefix = tx.excluded ? "" : (tx.txType == .income ? "+" : (tx.txType == .expense ? "-" : ""))
 
-        Button {
-            viewingTx = tx
-        } label: {
+        let rowActions: [SwipeRowAction] = {
+            var arr: [SwipeRowAction] = []
+            if tx.reimbursable {
+                arr.append(SwipeRowAction(label: "已报销", symbol: "checkmark.seal", bgColor: Color(hex: "#E4F6EE"), fgColor: Color(hex: "#16A37A")) {
+                    pendingReimburseTx = tx
+                })
+            }
+            arr.append(SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primarySoft, fgColor: p.primary) {
+                onEditTransaction(tx)
+            })
+            arr.append(SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expenseSoft, fgColor: p.expense) {
+                pendingDeleteTx = tx
+            })
+            return arr
+        }()
+
+        SwipeActionCard(actions: rowActions, onTap: { viewingTx = tx }) {
             HStack(spacing: 12) {
                 CategoryIconBadge(iconKey: iconKey, color: color, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary)
+                        if tx.isPendingFutureEntry {
+                            Text("待入账")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "#4F46E5"))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color(hex: "#EEF2FF"))
+                                .clipShape(Capsule())
+                        }
                         if tx.excluded {
                             Text("不入账")
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -506,6 +692,14 @@ struct HomeView: View {
                                 .background(Color(hex: "#FEF3C7"))
                                 .clipShape(Capsule())
                         }
+                        if tx.isReimbursed {
+                            Text("已报销")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "#16A37A"))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color(hex: "#E4F6EE"))
+                                .clipShape(Capsule())
+                        }
                     }
                     Text(subParts.joined(separator: " · "))
                         .font(.system(size: 11.5).monospacedDigit())
@@ -518,12 +712,14 @@ struct HomeView: View {
                     .foregroundColor(amtColor)
             }
             .padding(.vertical, 8)
-            .contentShape(Rectangle())
+            .background(store.customBgPath != nil ? Color.white.opacity(0.001) : p.surface)
         }
-        .buttonStyle(.plain)
         .contextMenu {
+            if tx.reimbursable {
+                Button { pendingReimburseTx = tx } label: { Label("标记已报销", systemImage: "checkmark.seal") }
+            }
             Button { onEditTransaction(tx) } label: { Label("编辑账单", systemImage: "pencil") }
-            Button(role: .destructive) { store.deleteTransaction(tx.id) } label: { Label("删除账单", systemImage: "trash") }
+            Button(role: .destructive) { pendingDeleteTx = tx } label: { Label("删除账单", systemImage: "trash") }
         }
     }
 
@@ -534,7 +730,14 @@ struct HomeView: View {
         let targetAcc = tx.targetAccountId.flatMap { accMap[$0] }
         let color = tx.txType == .transfer ? p.transfer : (cat.map { Color(hex: $0.colorHex) } ?? p.primary)
         let iconKey = tx.txType == .transfer ? "swap_horiz" : (cat?.iconKey ?? "settings")
-        return VStack(spacing: 16) {
+        let flags = [
+            tx.isPendingFutureEntry ? "待入账" : nil,
+            tx.excluded ? "不入账（不计入统计）" : nil,
+            tx.reimbursable ? "待报销" : nil,
+            tx.isReimbursed ? "已完成报销" : nil
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        return VStack(spacing: 14) {
             HStack(spacing: 14) {
                 CategoryIconBadge(iconKey: iconKey, color: color, size: 46)
                 VStack(alignment: .leading, spacing: 3) {
@@ -549,39 +752,36 @@ struct HomeView: View {
             Divider()
             detailRow("记账账户", tx.txType == .transfer ? "\(acc?.name ?? "") → \(targetAcc?.name ?? "")" : (acc?.name ?? ""))
             detailRow("记录时间", LuminaFormat.dotDateHour(fromMs: tx.occurredAt))
+            if tx.isPendingFutureEntry {
+                detailRow("入账状态", "待入账（将于 \(LuminaFormat.ymd(fromMs: tx.occurredAt)) 入账）")
+            }
             detailRow("备注说明", tx.note.isEmpty ? "无备注" : tx.note)
-            if tx.excluded || tx.reimbursable {
-                let flags = [tx.excluded ? "不入账（不计入统计）" : nil, tx.reimbursable ? "待报销" : nil].compactMap { $0 }.joined(separator: " · ")
+            if !flags.isEmpty {
                 detailRow("账单标记", flags)
             }
             Spacer()
-            HStack(spacing: 12) {
-                Button {
+            DetailActionFooter(
+                deleteTitle: "确认删除这笔账单？",
+                deleteMessage: "删除后将同步回滚对应账户余额。",
+                reimburseLabel: tx.reimbursable ? "已报销" : nil,
+                onReimburse: tx.reimbursable ? { excludeFromStats in
+                    viewingTx = nil
+                    store.markTransactionReimbursed(tx.id, excludeFromStats: excludeFromStats)
+                } : nil,
+                onDelete: {
                     viewingTx = nil
                     store.deleteTransaction(tx.id)
-                } label: {
-                    Text("删除")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(p.expense)
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(p.expenseSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                Button {
+                },
+                onEdit: {
                     viewingTx = nil
-                    onEditTransaction(tx)
-                } label: {
-                    Text("编辑账单")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(p.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        onEditTransaction(tx)
+                    }
                 }
-            }
+            )
         }
         .padding(22)
-        .presentationDetents([.height(340)])
+        .presentationDetents([.height(360)])
     }
 
     private func detailRow(_ k: String, _ v: String) -> some View {

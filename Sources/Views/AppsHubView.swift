@@ -1,11 +1,22 @@
 import SwiftUI
 
+enum AppHubRoute: Hashable {
+    case assets
+    case savings
+    case anniversaries
+    case memos
+    case expiry
+    case timeline
+    case goodItems
+}
+
 struct AppsHubView: View {
     @EnvironmentObject var store: AppStore
+    @Binding var path: [AppHubRoute]
 
     var body: some View {
         let p = store.themeStyle.palette
-        NavigationStack {
+        NavigationStack(path: $path) {
             LuminaBackdrop {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -27,7 +38,7 @@ struct AppsHubView: View {
                         let assetStatus = assets.isEmpty
                             ? "暂未录入资产"
                             : "总价值 \(LuminaFormat.yuanCompact(totalAssetVal, hidden: store.hideAmounts)) · 日均 \(store.hideAmounts ? "****" : String(format: "¥%.1f", totalDaily))"
-                        NavigationLink { AssetsView() } label: {
+                        NavigationLink(value: AppHubRoute.assets) {
                             AppHubModuleCard(
                                 title: "我的资产",
                                 status: assetStatus,
@@ -52,7 +63,7 @@ struct AppsHubView: View {
                         let savStatus = hasTarget
                             ? "已存 \(LuminaFormat.yuanCompact(totalSaved, hidden: store.hideAmounts)) · 进度 \(Int((savProg * 100).rounded()))%"
                             : "已存 \(LuminaFormat.yuanCompact(totalSaved, hidden: store.hideAmounts)) · \(plans.count) 个计划"
-                        NavigationLink { SavingsPlanView() } label: {
+                        NavigationLink(value: AppHubRoute.savings) {
                             AppHubModuleCard(
                                 title: "存钱计划",
                                 status: savStatus,
@@ -71,7 +82,7 @@ struct AppsHubView: View {
                             .map { ($0, LunarCalendarHelper.computeCountdown(for: $0)) }
                             .filter { $0.1.daysUntil >= 0 }
                             .min { $0.1.daysUntil < $1.1.daysUntil }
-                        NavigationLink { AnniversariesView() } label: {
+                        NavigationLink(value: AppHubRoute.anniversaries) {
                             AppHubModuleCard(
                                 title: "纪念日",
                                 status: nearestAnn?.0.title ?? "暂无纪念日",
@@ -91,7 +102,7 @@ struct AppsHubView: View {
                             let first = m.title.isEmpty ? (m.content.components(separatedBy: "\n").first ?? "") : m.title
                             return first.isEmpty ? "未命名备忘" : first
                         } ?? "暂无备忘"
-                        NavigationLink { MemosView() } label: {
+                        NavigationLink(value: AppHubRoute.memos) {
                             AppHubModuleCard(
                                 title: "备忘录",
                                 status: memoTitle,
@@ -112,7 +123,7 @@ struct AppsHubView: View {
                             if ex.daysRemaining == 0 { return "今天到期" }
                             return "剩 \(ex.daysRemaining) 天"
                         }()
-                        NavigationLink { ExpiryTrackerView() } label: {
+                        NavigationLink(value: AppHubRoute.expiry) {
                             AppHubModuleCard(
                                 title: "会员与保质期",
                                 status: nearestExp?.name ?? "暂无会员或商品记录",
@@ -133,7 +144,7 @@ struct AppsHubView: View {
                         let tlStatus = (todayEvCnt == 0 && pendingTodoCnt == 0)
                             ? "记录每日轨迹与待办清单"
                             : "今日 \(todayEvCnt) 条轨迹 · \(pendingTodoCnt) 项待办"
-                        NavigationLink { LuminaTimelineView() } label: {
+                        NavigationLink(value: AppHubRoute.timeline) {
                             AppHubModuleCard(
                                 title: "时间线",
                                 status: tlStatus,
@@ -153,7 +164,7 @@ struct AppsHubView: View {
                         let goodStatus = goodItems.isEmpty
                             ? "收藏生活中高性价比与好用物品"
                             : "共 \(goodItems.count) 件 · \(fiveStarCnt) 件五星必囤"
-                        NavigationLink { GoodItemsView() } label: {
+                        NavigationLink(value: AppHubRoute.goodItems) {
                             AppHubModuleCard(
                                 title: "好物清单",
                                 status: goodStatus,
@@ -171,6 +182,17 @@ struct AppsHubView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: AppHubRoute.self) { route in
+                switch route {
+                case .assets: AssetsView()
+                case .savings: SavingsPlanView()
+                case .anniversaries: AnniversariesView()
+                case .memos: MemosView()
+                case .expiry: ExpiryTrackerView()
+                case .timeline: LuminaTimelineView()
+                case .goodItems: GoodItemsView()
+                }
+            }
         }
     }
 }

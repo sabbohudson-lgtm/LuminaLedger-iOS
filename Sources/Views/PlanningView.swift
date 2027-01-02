@@ -14,9 +14,15 @@ struct PlanningView: View {
     @State private var budgetIsTotal = true
     @State private var budgetCatId = ""
     @State private var budgetLimitText = ""
+    @State private var viewingBudget: Budget? = nil
+    @State private var pendingDeleteBudget: Budget? = nil
 
-    @State private var showRecEditor = false
-    @State private var editingRec: RecurringBill? = nil
+    @State private var recEditorBox: EditorBox<RecurringBill>? = nil
+    @State private var viewingRec: RecurringBill? = nil
+    @State private var pendingDeleteRec: RecurringBill? = nil
+
+    @State private var viewingRangeTx: LedgerTransaction? = nil
+    @State private var pendingDeleteRangeTx: LedgerTransaction? = nil
 
     private var catMap: [String: Category] {
         Dictionary(uniqueKeysWithValues: store.snapshot.categories.map { ($0.id, $0) })
@@ -117,7 +123,46 @@ struct PlanningView: View {
         }
         .sheet(isPresented: $showRangeSheet) { rangePickerSheet }
         .sheet(isPresented: $showBudgetEditor) { budgetEditorSheet }
-        .sheet(isPresented: $showRecEditor) { RecurringBillEditorSheet(editing: editingRec) }
+        .sheet(item: $viewingBudget) { b in budgetDetailSheet(b) }
+        .sheet(item: $viewingRec) { bill in recurringDetailSheet(bill) }
+        .sheet(item: $recEditorBox) { box in RecurringBillEditorSheet(editing: box.item) }
+        .sheet(item: $viewingRangeTx) { tx in rangeTxDetailSheet(tx) }
+        .alert("确认删除该分类预算？", isPresented: Binding(
+            get: { pendingDeleteBudget != nil },
+            set: { if !$0 { pendingDeleteBudget = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteBudget = nil }
+            Button("确认删除", role: .destructive) {
+                if let b = pendingDeleteBudget { store.deleteBudget(b.id) }
+                pendingDeleteBudget = nil
+            }
+        } message: {
+            Text("删除后将不再追踪该分类本月预算。")
+        }
+        .alert("确认删除该周期规则？", isPresented: Binding(
+            get: { pendingDeleteRec != nil },
+            set: { if !$0 { pendingDeleteRec = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteRec = nil }
+            Button("确认删除", role: .destructive) {
+                if let bill = pendingDeleteRec { store.deleteRecurringBill(bill.id) }
+                pendingDeleteRec = nil
+            }
+        } message: {
+            Text("删除后已生成的历史账单仍会保留，仅停止后续计划。")
+        }
+        .alert("确认删除这条账单？", isPresented: Binding(
+            get: { pendingDeleteRangeTx != nil },
+            set: { if !$0 { pendingDeleteRangeTx = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteRangeTx = nil }
+            Button("确认删除", role: .destructive) {
+                if let tx = pendingDeleteRangeTx { store.deleteTransaction(tx.id) }
+                pendingDeleteRangeTx = nil
+            }
+        } message: {
+            Text("删除后无法恢复，确定要继续吗？")
+        }
     }
 
     private func segBtn(_ title: String, idx: Int) -> some View {
@@ -205,31 +250,7 @@ struct PlanningView: View {
                         Text("暂未设置分类预算").font(.system(size: 13)).foregroundColor(p.textMuted).padding(.vertical, 12)
                     } else {
                         ForEach(categoryBudgets) { b in
-                            let cat = b.categoryId.flatMap { catMap[$0] }
-                            let spent = monthTxs.filter { !$0.excluded && $0.txType == .expense && $0.categoryId == b.categoryId }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
-                            let pct = b.limitCents > 0 ? min(1.0, Double(spent) / Double(b.limitCents)) : 0
-                            let color = cat.map { Color(hex: $0.colorHex) } ?? p.primary
-                            VStack(spacing: 6) {
-                                HStack {
-                                    CategoryIconBadge(iconKey: cat?.iconKey ?? "settings", color: color, size: 32)
-                                    Text(cat?.name ?? "分类").font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary)
-                                    Spacer()
-                                    Text("\(LuminaFormat.yuanCompact(spent, hidden: store.hideAmounts)) / \(LuminaFormat.yuanCompact(b.limitCents, hidden: store.hideAmounts))")
-                                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                                        .foregroundColor(spent > b.limitCents ? p.expense : p.textSecondary)
-                                }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(p.surfaceElevated)
-                                        Capsule().fill(spent > b.limitCents ? p.expense : color)
-                                            .frame(width: geo.size.width * CGFloat(pct))
-                                    }
-                                }
-                                .frame(height: 6)
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) { store.deleteBudget(b.id) } label: { Label("删除预算", systemImage: "trash") }
-                            }
+                            categoryBudgetRow(b)
                         }
                     }
                 }
@@ -270,8 +291,7 @@ struct PlanningView: View {
                 Text("固定收支与分期规则").font(.system(size: 15, weight: .bold)).foregroundColor(p.textPrimary)
                 Spacer()
                 Button("+ 新建规则") {
-                    editingRec = nil
-                    showRecEditor = true
+                    recEditorBox = EditorBox(item: nil)
                 }
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.white)
@@ -287,98 +307,7 @@ struct PlanningView: View {
                 }
             } else {
                 ForEach(store.snapshot.recurringBills) { bill in
-                    let isEnded = bill.isCompletedInstallment || bill.isExpiredByEndDate
-                    let statusTuple: (String, Color, Color) = {
-                        if bill.isCompletedInstallment { return ("已还清", Color(hex: "#16A37A"), Color(hex: "#E4F6EE")) }
-                        if bill.isExpiredByEndDate { return ("已截止", Color(hex: "#64748B"), Color(hex: "#F1F5F9")) }
-                        if bill.isActive == 0 { return ("已暂停", Color(hex: "#64748B"), Color(hex: "#F1F5F9")) }
-                        if bill.nextRunAt <= nowMs { return ("已到期", Color(hex: "#D97706"), Color(hex: "#FEF3C7")) }
-                        return bill.autoPost == 1
-                            ? ("自动入账", p.primary, p.primarySoft)
-                            : ("手动确认", Color(hex: "#5A8BE8"), Color(hex: "#E7F1FF"))
-                    }()
-
-                    LuminaCard(cornerRadius: 18, padding: 14) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(bill.title).font(.system(size: 15.5, weight: .bold)).foregroundColor(p.textPrimary)
-                                        Text(statusTuple.0)
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundColor(statusTuple.1)
-                                            .padding(.horizontal, 7).padding(.vertical, 2)
-                                            .background(statusTuple.2)
-                                            .clipShape(Capsule())
-                                    }
-                                    Text(bill.scheduleRuleSummary)
-                                        .font(.system(size: 12)).foregroundColor(p.textSecondary)
-                                    Text(isEnded ? "已执行 \(bill.completedInstallments) 次" : "下次 \(LuminaFormat.ymd(fromMs: bill.nextRunAt)) · 已执行 \(bill.completedInstallments) 次")
-                                        .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 6) {
-                                    Text(LuminaFormat.yuan(bill.amountCents, hidden: store.hideAmounts))
-                                        .font(.system(size: 15.5, weight: .bold).monospacedDigit())
-                                        .foregroundColor(bill.type == "INCOME" ? p.income : p.expense)
-                                    HStack(spacing: 6) {
-                                        Button {
-                                            editingRec = bill
-                                            showRecEditor = true
-                                        } label: {
-                                            Image(systemName: "pencil")
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundColor(p.textSecondary)
-                                                .frame(width: 26, height: 24)
-                                                .background(p.surfaceElevated)
-                                                .clipShape(Capsule())
-                                        }
-                                        if !isEnded {
-                                            Button("立即入账") {
-                                                HapticManager.confirm(enabled: store.hapticEnabled)
-                                                store.executeRecurringBill(bill)
-                                            }
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundColor(p.primary)
-                                            .padding(.horizontal, 10).padding(.vertical, 4)
-                                            .background(p.primarySoft)
-                                            .clipShape(Capsule())
-                                        }
-                                    }
-                                }
-                            }
-
-                            if bill.totalInstallments > 0 {
-                                let ratio = min(1.0, max(0.0, Double(bill.completedInstallments) / Double(max(1, bill.totalInstallments))))
-                                let remainPeriods = max(0, bill.totalInstallments - bill.completedInstallments)
-                                let remainCents = Int64(remainPeriods) * bill.amountCents
-                                VStack(spacing: 4) {
-                                    HStack {
-                                        Text("分期进度：\(bill.completedInstallments)/\(bill.totalInstallments) 期")
-                                            .font(.system(size: 11).monospacedDigit()).foregroundColor(p.textMuted)
-                                        Spacer()
-                                        Text(remainPeriods == 0 ? "已全部还清" : "剩余待还 \(LuminaFormat.yuanCompact(remainCents, hidden: store.hideAmounts))")
-                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                            .foregroundColor(remainPeriods == 0 ? p.income : p.primary)
-                                    }
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(p.surfaceElevated)
-                                            Capsule().fill(remainPeriods == 0 ? p.income : p.primary)
-                                                .frame(width: geo.size.width * CGFloat(ratio))
-                                        }
-                                    }.frame(height: 5)
-                                }
-                            }
-                        }
-                    }
-                    .contextMenu {
-                        Button {
-                            editingRec = bill
-                            showRecEditor = true
-                        } label: { Label("编辑规则", systemImage: "pencil") }
-                        Button(role: .destructive) { store.deleteRecurringBill(bill.id) } label: { Label("删除规则", systemImage: "trash") }
-                    }
+                    recurringBillCard(bill, nowMs: nowMs)
                 }
             }
         }
@@ -415,36 +344,336 @@ struct PlanningView: View {
                 }
             }
             ForEach(rangeFilteredTxs) { tx in
-                let cat = tx.categoryId.flatMap { catMap[$0] }
-                LuminaCard(cornerRadius: 16, padding: 12) {
-                    Button { onEditTransaction(tx) } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 5) {
-                                    Text(tx.note.isEmpty ? (cat?.name ?? tx.txType.label) : "\(cat?.name ?? tx.txType.label) · \(tx.note)")
-                                        .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary).lineLimit(1)
-                                    if tx.excluded {
-                                        Text("不入账").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#64748B"))
-                                            .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#F1F5F9")).clipShape(Capsule())
-                                    }
-                                    if tx.reimbursable {
-                                        Text("待报销").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#D97706"))
-                                            .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#FEF3C7")).clipShape(Capsule())
-                                    }
-                                }
-                                Text(LuminaFormat.dotDateHour(fromMs: tx.occurredAt))
-                                    .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                rangeTxRow(tx)
+            }
+        }
+    }
+
+    private func categoryBudgetRow(_ b: Budget) -> some View {
+        let p = store.themeStyle.palette
+        let cat = b.categoryId.flatMap { catMap[$0] }
+        let spent = monthTxs.filter { !$0.excluded && $0.txType == .expense && $0.categoryId == b.categoryId }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let pct = b.limitCents > 0 ? min(1.0, Double(spent) / Double(b.limitCents)) : 0
+        let color = cat.map { Color(hex: $0.colorHex) } ?? p.primary
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    budgetIsTotal = false
+                    budgetCatId = b.categoryId ?? ""
+                    budgetLimitText = LuminaFormat.centsToInput(b.limitCents)
+                    showBudgetEditor = true
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeleteBudget = b
+                }
+            ],
+            onTap: { viewingBudget = b }
+        ) {
+            VStack(spacing: 6) {
+                HStack {
+                    CategoryIconBadge(iconKey: cat?.iconKey ?? "settings", color: color, size: 32)
+                    Text(cat?.name ?? "分类").font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary)
+                    Spacer()
+                    Text("\(LuminaFormat.yuanCompact(spent, hidden: store.hideAmounts)) / \(LuminaFormat.yuanCompact(b.limitCents, hidden: store.hideAmounts))")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(spent > b.limitCents ? p.expense : p.textSecondary)
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(p.surfaceElevated)
+                        Capsule().fill(spent > b.limitCents ? p.expense : color)
+                            .frame(width: geo.size.width * CGFloat(pct))
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.vertical, 4)
+            .background(p.surface)
+        }
+    }
+
+    private func recurringBillCard(_ bill: RecurringBill, nowMs: Int64) -> some View {
+        let p = store.themeStyle.palette
+        let isEnded = bill.isCompletedInstallment || bill.isExpiredByEndDate
+        let statusTuple: (String, Color, Color) = {
+            if bill.isCompletedInstallment { return ("已还清", Color(hex: "#16A37A"), Color(hex: "#E4F6EE")) }
+            if bill.isExpiredByEndDate { return ("已截止", Color(hex: "#64748B"), Color(hex: "#F1F5F9")) }
+            if bill.isActive == 0 { return ("已暂停", Color(hex: "#64748B"), Color(hex: "#F1F5F9")) }
+            if bill.nextRunAt <= nowMs { return ("已到期", Color(hex: "#D97706"), Color(hex: "#FEF3C7")) }
+            return bill.autoPost == 1
+                ? ("自动入账", p.primary, p.primarySoft)
+                : ("手动确认", Color(hex: "#5A8BE8"), Color(hex: "#E7F1FF"))
+        }()
+
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    recEditorBox = EditorBox(item: bill)
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeleteRec = bill
+                }
+            ],
+            onTap: { viewingRec = bill }
+        ) {
+            LuminaCard(cornerRadius: 18, padding: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(bill.title).font(.system(size: 15.5, weight: .bold)).foregroundColor(p.textPrimary)
+                                Text(statusTuple.0)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(statusTuple.1)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(statusTuple.2)
+                                    .clipShape(Capsule())
                             }
-                            Spacer()
-                            Text(LuminaFormat.yuan(tx.amountCents, hidden: store.hideAmounts))
-                                .font(.system(size: 15, weight: .bold).monospacedDigit())
-                                .foregroundColor(tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : p.expense))
+                            Text(bill.scheduleRuleSummary)
+                                .font(.system(size: 12)).foregroundColor(p.textSecondary)
+                            Text(isEnded ? "已执行 \(bill.completedInstallments) 次" : "下次 \(LuminaFormat.ymd(fromMs: bill.nextRunAt)) · 已执行 \(bill.completedInstallments) 次")
+                                .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 6) {
+                            Text(LuminaFormat.yuan(bill.amountCents, hidden: store.hideAmounts))
+                                .font(.system(size: 15.5, weight: .bold).monospacedDigit())
+                                .foregroundColor(bill.type == "INCOME" ? p.income : p.expense)
+                            if !isEnded {
+                                Button("立即入账") {
+                                    HapticManager.confirm(enabled: store.hapticEnabled)
+                                    store.executeRecurringBill(bill)
+                                }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(p.primary)
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(p.primarySoft)
+                                .clipShape(Capsule())
+                            }
                         }
                     }
-                    .buttonStyle(.plain)
+
+                    if bill.totalInstallments > 0 {
+                        let ratio = min(1.0, max(0.0, Double(bill.completedInstallments) / Double(max(1, bill.totalInstallments))))
+                        let remainPeriods = max(0, bill.totalInstallments - bill.completedInstallments)
+                        let remainCents = Int64(remainPeriods) * bill.amountCents
+                        VStack(spacing: 4) {
+                            HStack {
+                                Text("分期进度：\(bill.completedInstallments)/\(bill.totalInstallments) 期")
+                                    .font(.system(size: 11).monospacedDigit()).foregroundColor(p.textMuted)
+                                Spacer()
+                                Text(remainPeriods == 0 ? "已全部还清" : "剩余待还 \(LuminaFormat.yuanCompact(remainCents, hidden: store.hideAmounts))")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundColor(remainPeriods == 0 ? p.income : p.primary)
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(p.surfaceElevated)
+                                    Capsule().fill(remainPeriods == 0 ? p.income : p.primary)
+                                        .frame(width: geo.size.width * CGFloat(ratio))
+                                }
+                            }.frame(height: 5)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func rangeTxRow(_ tx: LedgerTransaction) -> some View {
+        let p = store.themeStyle.palette
+        let cat = tx.categoryId.flatMap { catMap[$0] }
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    onEditTransaction(tx)
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeleteRangeTx = tx
+                }
+            ],
+            onTap: { viewingRangeTx = tx }
+        ) {
+            LuminaCard(cornerRadius: 16, padding: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(tx.note.isEmpty ? (cat?.name ?? tx.txType.label) : "\(cat?.name ?? tx.txType.label) · \(tx.note)")
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary).lineLimit(1)
+                            if tx.isPendingFutureEntry {
+                                Text("待入账").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#3B82F6"))
+                                    .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#E8F1FF")).clipShape(Capsule())
+                            }
+                            if tx.excluded {
+                                Text("不入账").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#64748B"))
+                                    .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#F1F5F9")).clipShape(Capsule())
+                            }
+                            if tx.reimbursable {
+                                Text("待报销").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#D97706"))
+                                    .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#FEF3C7")).clipShape(Capsule())
+                            } else if tx.isReimbursed {
+                                Text("已报销").font(.system(size: 9.5, weight: .semibold)).foregroundColor(Color(hex: "#16A37A"))
+                                    .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color(hex: "#E4F6EE")).clipShape(Capsule())
+                            }
+                        }
+                        Text(LuminaFormat.dotDateHour(fromMs: tx.occurredAt))
+                            .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                    }
+                    Spacer()
+                    Text(LuminaFormat.yuan(tx.amountCents, hidden: store.hideAmounts))
+                        .font(.system(size: 15, weight: .bold).monospacedDigit())
+                        .foregroundColor(tx.excluded ? p.textMuted : (tx.txType == .income ? p.income : p.expense))
+                }
+            }
+        }
+    }
+
+    private func budgetDetailSheet(_ b: Budget) -> some View {
+        let p = store.themeStyle.palette
+        let cat = b.categoryId.flatMap { catMap[$0] }
+        let spent = monthTxs.filter { !$0.excluded && $0.txType == .expense && $0.categoryId == b.categoryId }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let remain = b.limitCents - spent
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                CategoryIconBadge(iconKey: cat?.iconKey ?? "settings", color: cat.map { Color(hex: $0.colorHex) } ?? p.primary, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(cat?.name ?? "分类")预算").font(.system(size: 17, weight: .bold)).foregroundColor(p.textPrimary)
+                    Text(LuminaFormat.ymDisplay(b.yearMonth)).font(.system(size: 12)).foregroundColor(p.textMuted)
+                }
+                Spacer()
+            }
+            Divider()
+            HStack { Text("预算额度").foregroundColor(p.textMuted); Spacer(); Text(LuminaFormat.yuan(b.limitCents, hidden: store.hideAmounts)).fontWeight(.semibold).monospacedDigit() }
+            HStack { Text("本月已花").foregroundColor(p.textMuted); Spacer(); Text(LuminaFormat.yuan(spent, hidden: store.hideAmounts)).foregroundColor(p.expense).monospacedDigit() }
+            HStack { Text(remain >= 0 ? "剩余可用" : "已超支").foregroundColor(p.textMuted); Spacer(); Text(LuminaFormat.yuan(abs(remain), hidden: store.hideAmounts)).foregroundColor(remain >= 0 ? p.income : p.expense).fontWeight(.bold).monospacedDigit() }
+            Spacer(minLength: 8)
+            DetailActionFooter(
+                deleteTitle: "确认删除该分类预算？",
+                deleteMessage: "删除后将不再追踪该分类本月预算。",
+                onDelete: {
+                    store.deleteBudget(b.id)
+                    viewingBudget = nil
+                },
+                onEdit: {
+                    viewingBudget = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        budgetIsTotal = false
+                        budgetCatId = b.categoryId ?? ""
+                        budgetLimitText = LuminaFormat.centsToInput(b.limitCents)
+                        showBudgetEditor = true
+                    }
+                }
+            )
+        }
+        .padding(20)
+        .presentationDetents([.height(290)])
+    }
+
+    private func recurringDetailSheet(_ bill: RecurringBill) -> some View {
+        let p = store.themeStyle.palette
+        let isEnded = bill.isCompletedInstallment || bill.isExpiredByEndDate
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(bill.title).font(.system(size: 18, weight: .bold)).foregroundColor(p.textPrimary)
+                    Text(bill.scheduleRuleSummary).font(.system(size: 12.5)).foregroundColor(p.textSecondary)
+                }
+                Spacer()
+                Text(LuminaFormat.yuan(bill.amountCents, hidden: store.hideAmounts))
+                    .font(.system(size: 20, weight: .bold).monospacedDigit())
+                    .foregroundColor(bill.type == "INCOME" ? p.income : p.expense)
+            }
+            Divider()
+            HStack { Text("类型").foregroundColor(p.textMuted); Spacer(); Text(bill.type == "INCOME" ? "固定收入" : (bill.totalInstallments > 0 ? "分期计划" : "固定支出")) }
+            HStack { Text("下次入账").foregroundColor(p.textMuted); Spacer(); Text(isEnded ? "已结束" : LuminaFormat.ymd(fromMs: bill.nextRunAt)).monospacedDigit() }
+            if bill.totalInstallments > 0 {
+                HStack { Text("分期进度").foregroundColor(p.textMuted); Spacer(); Text("\(bill.completedInstallments) / \(bill.totalInstallments) 期").monospacedDigit() }
+            }
+            HStack { Text("执行方式").foregroundColor(p.textMuted); Spacer(); Text(bill.autoPost == 1 ? "到期自动入账" : "手动确认入账") }
+            if !bill.note.isEmpty {
+                HStack { Text("备注").foregroundColor(p.textMuted); Spacer(); Text(bill.note) }
+            }
+            if !isEnded {
+                Button {
+                    HapticManager.confirm(enabled: store.hapticEnabled)
+                    store.executeRecurringBill(bill)
+                    viewingRec = nil
+                } label: {
+                    Text("立即执行入账")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity).frame(height: 40)
+                        .background(p.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 4)
+            DetailActionFooter(
+                deleteTitle: "确认删除该周期规则？",
+                deleteMessage: "删除后已生成的历史账单仍会保留，仅停止后续计划。",
+                onDelete: {
+                    store.deleteRecurringBill(bill.id)
+                    viewingRec = nil
+                },
+                onEdit: {
+                    viewingRec = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        recEditorBox = EditorBox(item: bill)
+                    }
+                }
+            )
+        }
+        .padding(20)
+        .presentationDetents([.height(390)])
+    }
+
+    private func rangeTxDetailSheet(_ tx: LedgerTransaction) -> some View {
+        let p = store.themeStyle.palette
+        let cat = tx.categoryId.flatMap { catMap[$0] }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                CategoryIconBadge(iconKey: cat?.iconKey ?? "settings", color: cat.map { Color(hex: $0.colorHex) } ?? p.primary, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cat?.name ?? tx.txType.label).font(.system(size: 16, weight: .bold)).foregroundColor(p.textPrimary)
+                    Text(LuminaFormat.dotDateHour(fromMs: tx.occurredAt)).font(.system(size: 12).monospacedDigit()).foregroundColor(p.textMuted)
+                }
+                Spacer()
+                Text(LuminaFormat.yuan(tx.amountCents, hidden: store.hideAmounts))
+                    .font(.system(size: 20, weight: .bold).monospacedDigit())
+                    .foregroundColor(tx.txType == .income ? p.income : p.expense)
+            }
+            Divider()
+            if !tx.note.isEmpty {
+                HStack { Text("备注").foregroundColor(p.textMuted); Spacer(); Text(tx.note).foregroundColor(p.textPrimary) }
+            }
+            HStack { Text("入账状态").foregroundColor(p.textMuted); Spacer(); Text(tx.isPendingFutureEntry ? "待入账" : (tx.excluded ? "不入账" : "已入账")) }
+            if tx.reimbursable || tx.isReimbursed {
+                HStack { Text("报销状态").foregroundColor(p.textMuted); Spacer(); Text(tx.isReimbursed ? "已报销" : "待报销").foregroundColor(tx.isReimbursed ? Color(hex: "#16A37A") : Color(hex: "#D97706")) }
+            }
+            Spacer(minLength: 6)
+            DetailActionFooter(
+                deleteTitle: "确认删除这条账单？",
+                deleteMessage: "删除后无法恢复，确定要继续吗？",
+                reimburseLabel: tx.reimbursable ? "已报销" : nil,
+                onReimburse: tx.reimbursable ? { excludeFromStats in
+                    store.markTransactionReimbursed(tx.id, excludeFromStats: excludeFromStats)
+                    viewingRangeTx = nil
+                } : nil,
+                onDelete: {
+                    store.deleteTransaction(tx.id)
+                    viewingRangeTx = nil
+                },
+                onEdit: {
+                    viewingRangeTx = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        onEditTransaction(tx)
+                    }
+                }
+            )
+        }
+        .padding(20)
+        .presentationDetents([.height(320)])
     }
 
     private var rangePickerSheet: some View {
@@ -503,23 +732,69 @@ private struct RecurringBillEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let editing: RecurringBill?
 
-    @State private var title = ""
-    @State private var type = "EXPENSE"
-    @State private var amountText = ""
-    @State private var frequency = "MONTHLY"
-    @State private var dayOfPeriod = 1
-    @State private var shortMonthAdvanceDays = 0
-    @State private var selectedMonths: Set<Int> = []
-    @State private var selectedWeekdays: Set<Int> = []
-    @State private var hasEndDate = false
-    @State private var endDate = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
-    @State private var totalInstallments = 12
-    @State private var completedInstallments = 0
-    @State private var autoPost = true
-    @State private var isActive = true
-    @State private var categoryId = ""
-    @State private var accountId = ""
-    @State private var note = ""
+    @State private var title: String
+    @State private var type: String
+    @State private var amountText: String
+    @State private var frequency: String
+    @State private var dayOfPeriod: Int
+    @State private var shortMonthAdvanceDays: Int
+    @State private var selectedMonths: Set<Int>
+    @State private var selectedWeekdays: Set<Int>
+    @State private var hasEndDate: Bool
+    @State private var endDate: Date
+    @State private var totalInstallments: Int
+    @State private var completedInstallments: Int
+    @State private var autoPost: Bool
+    @State private var isActive: Bool
+    @State private var categoryId: String
+    @State private var accountId: String
+    @State private var note: String
+
+    init(editing: RecurringBill?) {
+        self.editing = editing
+        if let e = editing {
+            _title = State(initialValue: e.title)
+            _type = State(initialValue: e.type)
+            _amountText = State(initialValue: LuminaFormat.centsToInput(e.amountCents))
+            _frequency = State(initialValue: e.frequency)
+            _dayOfPeriod = State(initialValue: max(1, min(31, e.dayOfPeriod)))
+            _shortMonthAdvanceDays = State(initialValue: e.shortMonthAdvanceDays)
+            _selectedMonths = State(initialValue: Set(LuminaFormat.parseIntCsv(e.customMonths, min: 1, max: 12)))
+            _selectedWeekdays = State(initialValue: Set(LuminaFormat.parseIntCsv(e.customWeekdays, min: 1, max: 7)))
+            if let ed = e.endDate?.nilIfBlank {
+                _hasEndDate = State(initialValue: true)
+                _endDate = State(initialValue: LuminaFormat.date(fromYmd: ed))
+            } else {
+                _hasEndDate = State(initialValue: false)
+                _endDate = State(initialValue: Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date())
+            }
+            _totalInstallments = State(initialValue: max(2, e.totalInstallments > 0 ? e.totalInstallments : 12))
+            _completedInstallments = State(initialValue: e.completedInstallments)
+            _autoPost = State(initialValue: e.autoPost == 1)
+            _isActive = State(initialValue: e.isActive == 1)
+            _categoryId = State(initialValue: e.categoryId ?? "")
+            _accountId = State(initialValue: e.accountId)
+            _note = State(initialValue: e.note)
+        } else {
+            _title = State(initialValue: "")
+            _type = State(initialValue: "EXPENSE")
+            _amountText = State(initialValue: "")
+            _frequency = State(initialValue: "MONTHLY")
+            _dayOfPeriod = State(initialValue: Calendar.current.component(.day, from: Date()))
+            _shortMonthAdvanceDays = State(initialValue: 0)
+            _selectedMonths = State(initialValue: [])
+            _selectedWeekdays = State(initialValue: [])
+            _hasEndDate = State(initialValue: false)
+            _endDate = State(initialValue: Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date())
+            _totalInstallments = State(initialValue: 12)
+            _completedInstallments = State(initialValue: 0)
+            _autoPost = State(initialValue: true)
+            _isActive = State(initialValue: true)
+            _categoryId = State(initialValue: "")
+            _accountId = State(initialValue: "")
+            _note = State(initialValue: "")
+        }
+    }
 
     var body: some View {
         let p = store.themeStyle.palette
@@ -693,32 +968,11 @@ private struct RecurringBillEditorSheet: View {
                 }
             }
             .onAppear {
-                if let e = editing {
-                    title = e.title
-                    type = e.type
-                    amountText = LuminaFormat.centsToInput(e.amountCents)
-                    frequency = e.frequency
-                    dayOfPeriod = max(1, min(31, e.dayOfPeriod))
-                    shortMonthAdvanceDays = e.shortMonthAdvanceDays
-                    selectedMonths = Set(LuminaFormat.parseIntCsv(e.customMonths, min: 1, max: 12))
-                    selectedWeekdays = Set(LuminaFormat.parseIntCsv(e.customWeekdays, min: 1, max: 7))
-                    if let ed = e.endDate?.nilIfBlank {
-                        hasEndDate = true
-                        endDate = LuminaFormat.date(fromYmd: ed)
-                    } else {
-                        hasEndDate = false
-                    }
-                    totalInstallments = max(2, e.totalInstallments > 0 ? e.totalInstallments : 12)
-                    completedInstallments = e.completedInstallments
-                    autoPost = e.autoPost == 1
-                    isActive = e.isActive == 1
-                    categoryId = e.categoryId ?? ""
-                    accountId = e.accountId
-                    note = e.note
-                } else {
+                if accountId.isEmpty {
                     accountId = store.snapshot.accounts.first?.id ?? ""
-                    categoryId = store.snapshot.categories.first(where: { $0.kind == "EXPENSE" && $0.enabled })?.id ?? ""
-                    dayOfPeriod = Calendar.current.component(.day, from: Date())
+                }
+                if categoryId.isEmpty {
+                    categoryId = store.snapshot.categories.first(where: { $0.kind == type && $0.enabled })?.id ?? ""
                 }
             }
         }

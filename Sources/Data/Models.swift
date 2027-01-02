@@ -446,8 +446,11 @@ struct LedgerTransaction: Codable, Equatable, Identifiable {
     var deletedAt: Int64?
 
     var txType: TransactionType { TransactionType(rawValue: type) ?? .expense }
-    var reimbursable: Bool { isReimbursable != 0 }
+    /// 1 = 待报销, 2 = 已报销, 0 = 普通
+    var reimbursable: Bool { isReimbursable == 1 }
+    var isReimbursed: Bool { isReimbursable == 2 }
     var excluded: Bool { excludeFromStats != 0 }
+    var isPendingFutureEntry: Bool { LuminaFormat.ymd(fromMs: occurredAt) > LuminaFormat.todayYmd() }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -884,6 +887,8 @@ struct AnniversaryItem: Codable, Equatable, Identifiable {
     var colorHex: String
     var note: String
     var reminderAt: Int64?
+    var remindDaysBefore: Int
+    var remindHoursBefore: Int
     var createdAt: Int64
     var updatedAt: Int64
     var deletedAt: Int64?
@@ -900,9 +905,76 @@ struct AnniversaryItem: Codable, Equatable, Identifiable {
         case colorHex = "color_hex"
         case note
         case reminderAt = "reminder_at"
+        case remindDaysBefore = "remind_days_before"
+        case remindHoursBefore = "remind_hours_before"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String,
+        userId: String,
+        title: String,
+        category: String = "生日",
+        isLunar: Int = 0,
+        year: Int,
+        month: Int,
+        day: Int,
+        isLeapMonth: Int = 0,
+        repeatYearly: Int = 1,
+        isPinned: Int = 0,
+        colorHex: String = "#EC6C99",
+        note: String = "",
+        reminderAt: Int64? = nil,
+        remindDaysBefore: Int = 0,
+        remindHoursBefore: Int = 0,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.userId = userId
+        self.title = title
+        self.category = category
+        self.isLunar = isLunar
+        self.year = year
+        self.month = month
+        self.day = day
+        self.isLeapMonth = isLeapMonth
+        self.repeatYearly = repeatYearly
+        self.isPinned = isPinned
+        self.colorHex = colorHex
+        self.note = note
+        self.reminderAt = reminderAt
+        self.remindDaysBefore = max(0, remindDaysBefore)
+        self.remindHoursBefore = min(23, max(0, remindHoursBefore))
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.category = (try? c.decode(String.self, forKey: .category)) ?? "生日"
+        self.isLunar = (try? c.decode(Int.self, forKey: .isLunar)) ?? 0
+        self.year = (try? c.decode(Int.self, forKey: .year)) ?? Calendar.current.component(.year, from: Date())
+        self.month = (try? c.decode(Int.self, forKey: .month)) ?? 1
+        self.day = (try? c.decode(Int.self, forKey: .day)) ?? 1
+        self.isLeapMonth = (try? c.decode(Int.self, forKey: .isLeapMonth)) ?? 0
+        self.repeatYearly = (try? c.decode(Int.self, forKey: .repeatYearly)) ?? 1
+        self.isPinned = (try? c.decode(Int.self, forKey: .isPinned)) ?? 0
+        self.colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#EC6C99"
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.reminderAt = try? c.decodeIfPresent(Int64.self, forKey: .reminderAt)
+        self.remindDaysBefore = max(0, (try? c.decode(Int.self, forKey: .remindDaysBefore)) ?? 0)
+        self.remindHoursBefore = min(23, max(0, (try? c.decode(Int.self, forKey: .remindHoursBefore)) ?? 0))
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
     }
 }
 
@@ -915,6 +987,7 @@ struct MemoItem: Codable, Equatable, Identifiable {
     var colorHex: String
     var isPinned: Int
     var reminderAt: Int64?
+    var linkedTxId: String?
     var createdAt: Int64
     var updatedAt: Int64
     var deletedAt: Int64?
@@ -926,10 +999,68 @@ struct MemoItem: Codable, Equatable, Identifiable {
         case colorHex = "color_hex"
         case isPinned = "is_pinned"
         case reminderAt = "reminder_at"
+        case linkedTxId = "linked_tx_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
     }
+
+    init(
+        id: String,
+        userId: String,
+        title: String = "",
+        content: String = "",
+        tag: String = "随记",
+        colorHex: String = "#FFFDF8",
+        isPinned: Int = 0,
+        reminderAt: Int64? = nil,
+        linkedTxId: String? = nil,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.userId = userId
+        self.title = title
+        self.content = content
+        self.tag = tag
+        self.colorHex = colorHex
+        self.isPinned = isPinned
+        self.reminderAt = reminderAt
+        self.linkedTxId = linkedTxId
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.content = (try? c.decode(String.self, forKey: .content)) ?? ""
+        self.tag = (try? c.decode(String.self, forKey: .tag)) ?? "随记"
+        self.colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#FFFDF8"
+        self.isPinned = (try? c.decode(Int.self, forKey: .isPinned)) ?? 0
+        self.reminderAt = try? c.decodeIfPresent(Int64.self, forKey: .reminderAt)
+        self.linkedTxId = try? c.decodeIfPresent(String.self, forKey: .linkedTxId)
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
+}
+
+struct AppModuleReminderConfig: Codable, Equatable {
+    var recurringBillEnabled: Bool = true
+    var recurringDaysBefore: Int = 1
+    var budgetAlertEnabled: Bool = true
+    var reimburseWeeklyEnabled: Bool = true
+    var expiryEnabled: Bool = true
+    var expiryDaysBefore: Int = 3
+    var savingsWeeklyEnabled: Bool = true
+    var timelineTodoEnabled: Bool = true
+    var assetAnniversaryEnabled: Bool = true
+    var goodItemRestockEnabled: Bool = false
 }
 
 struct SavingsPlan: Codable, Equatable, Identifiable {
@@ -1201,9 +1332,24 @@ struct GoodItem: Codable, Equatable, Identifiable {
     var quantity: Int
     var rating: Int
     var note: String
+    var lastPurchasedAt: String?
+    var repurchaseCount: Int
     var createdAt: Int64
     var updatedAt: Int64
     var deletedAt: Int64?
+
+    var totalPriceCents: Int64 { priceCents * Int64(max(1, quantity)) }
+
+    var effectiveLastPurchaseDate: String {
+        if let lp = lastPurchasedAt?.trimmingCharacters(in: .whitespaces), !lp.isEmpty {
+            return lp
+        }
+        return LuminaFormat.ymd(fromMs: createdAt)
+    }
+
+    var daysSinceLastPurchase: Int {
+        max(0, LuminaFormat.daysBetween(startYmd: effectiveLastPurchaseDate, endYmd: LuminaFormat.todayYmd()))
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -1211,6 +1357,8 @@ struct GoodItem: Codable, Equatable, Identifiable {
         case name, brand, channel, shop
         case priceCents = "price_cents"
         case category, quantity, rating, note
+        case lastPurchasedAt = "last_purchased_at"
+        case repurchaseCount = "repurchase_count"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
@@ -1228,6 +1376,8 @@ struct GoodItem: Codable, Equatable, Identifiable {
         quantity: Int = 1,
         rating: Int = 5,
         note: String = "",
+        lastPurchasedAt: String? = nil,
+        repurchaseCount: Int = 0,
         createdAt: Int64 = Date.nowMs,
         updatedAt: Int64 = Date.nowMs,
         deletedAt: Int64? = nil
@@ -1243,6 +1393,8 @@ struct GoodItem: Codable, Equatable, Identifiable {
         self.quantity = max(1, quantity)
         self.rating = min(5, max(1, rating))
         self.note = note
+        self.lastPurchasedAt = lastPurchasedAt
+        self.repurchaseCount = max(0, repurchaseCount)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
@@ -1261,9 +1413,148 @@ struct GoodItem: Codable, Equatable, Identifiable {
         self.quantity = max(1, (try? c.decode(Int.self, forKey: .quantity)) ?? 1)
         self.rating = min(5, max(1, (try? c.decode(Int.self, forKey: .rating)) ?? 5))
         self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        self.lastPurchasedAt = try? c.decodeIfPresent(String.self, forKey: .lastPurchasedAt)
+        self.repurchaseCount = max(0, (try? c.decode(Int.self, forKey: .repurchaseCount)) ?? 0)
         self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
         self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
         self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
+}
+
+enum RecycleItemKind: String, CaseIterable, Identifiable {
+    case transaction = "账单"
+    case memo = "备忘录"
+    case anniversary = "纪念日"
+    case asset = "资产"
+
+    var id: String { rawValue }
+    var label: String { rawValue }
+}
+
+struct RecycleBinEntry: Equatable, Identifiable {
+    var kind: RecycleItemKind
+    var id: String
+    var title: String
+    var subtitle: String
+    var amountText: String?
+    var deletedAt: Int64
+    var daysRemaining: Int
+}
+
+struct SavingsMilestoneEvent: Equatable, Identifiable {
+    let id = UUID()
+    let planName: String
+    let milestonePercent: Int // 50 or 100
+}
+
+enum ReimburseReportFormatter {
+    struct Row {
+        var dateText: String
+        var category: String
+        var note: String
+        var amountCents: Int64
+    }
+
+    static func extractAmountCents(from text: String) -> Int64 {
+        let pattern = "[¥￥]\\s*([0-9,]+(?:\\.[0-9]{1,2})?)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return 0 }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else { return 0 }
+        let raw = ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
+        guard let val = Double(raw) else { return 0 }
+        return max(0, Int64((val * 100.0).rounded()))
+    }
+
+    static func buildRows(
+        pendingMemos: [MemoItem],
+        transactions: [LedgerTransaction],
+        categories: [Category]
+    ) -> [Row] {
+        let catMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let txMap = Dictionary(uniqueKeysWithValues: transactions.map { ($0.id, $0) })
+        var usedTxIds = Set<String>()
+        var rows: [Row] = []
+
+        for memo in pendingMemos {
+            if let tid = memo.linkedTxId, let tx = txMap[tid], tx.deletedAt == nil {
+                usedTxIds.insert(tx.id)
+                let catName = tx.categoryId.flatMap { catMap[$0]?.name } ?? tx.txType.label
+                let fallbackNote = memo.title.replacingOccurrences(of: "待报销 · ", with: "").trimmingCharacters(in: .whitespaces)
+                rows.append(Row(
+                    dateText: LuminaFormat.ymd(fromMs: tx.occurredAt).replacingOccurrences(of: "-", with: "."),
+                    category: catName,
+                    note: tx.note.isEmpty ? (fallbackNote.isEmpty ? "无备注" : fallbackNote) : tx.note,
+                    amountCents: tx.amountCents
+                ))
+            } else {
+                let lines = memo.content.components(separatedBy: .newlines)
+                let catLine = lines.first(where: { $0.hasPrefix("分类：") })?.replacingOccurrences(of: "分类：", with: "").trimmingCharacters(in: .whitespaces) ?? ""
+                let dateRaw = (lines.first(where: { $0.hasPrefix("日期：") }) ?? lines.first(where: { $0.hasPrefix("时间：") }))?
+                    .replacingOccurrences(of: "日期：", with: "")
+                    .replacingOccurrences(of: "时间：", with: "")
+                    .trimmingCharacters(in: .whitespaces) ?? ""
+                let noteLine = lines.first(where: { $0.hasPrefix("备注：") })?.replacingOccurrences(of: "备注：", with: "").trimmingCharacters(in: .whitespaces) ?? ""
+                let amt = extractAmountCents(from: "\(memo.title)\n\(memo.content)")
+                let fallbackNote = memo.title.replacingOccurrences(of: "待报销 · ", with: "").trimmingCharacters(in: .whitespaces)
+                rows.append(Row(
+                    dateText: dateRaw.isEmpty ? LuminaFormat.ymd(fromMs: memo.createdAt).replacingOccurrences(of: "-", with: ".") : String(dateRaw.prefix(10)),
+                    category: catLine.isEmpty ? "待报销" : catLine,
+                    note: noteLine.isEmpty ? (fallbackNote.isEmpty ? "无备注" : fallbackNote) : noteLine,
+                    amountCents: amt
+                ))
+            }
+        }
+
+        let extraTxs = transactions
+            .filter { $0.deletedAt == nil && $0.reimbursable && !$0.isReimbursed && !usedTxIds.contains($0.id) }
+            .sorted { $0.occurredAt > $1.occurredAt }
+        for tx in extraTxs {
+            let catName = tx.categoryId.flatMap { catMap[$0]?.name } ?? tx.txType.label
+            rows.append(Row(
+                dateText: LuminaFormat.ymd(fromMs: tx.occurredAt).replacingOccurrences(of: "-", with: "."),
+                category: catName,
+                note: tx.note.isEmpty ? "无备注" : tx.note,
+                amountCents: tx.amountCents
+            ))
+        }
+        return rows
+    }
+
+    static func formatTxt(rows: [Row], nowMs: Int64 = Date.nowMs) -> String {
+        let totalCents = rows.reduce(Int64(0)) { $0 + $1.amountCents }
+        let exportTime = LuminaFormat.reminderDateTime(fromMs: nowMs)
+        let dDouble = "════════════════════════════════════════"
+        let dSingle = "────────────────────────────────────────"
+        var out: [String] = [
+            dDouble,
+            "            Heynote 待报销汇总清单",
+            dDouble,
+            "导出时间：\(exportTime)",
+            "待报销数：\(rows.count) 笔",
+            "报销合计：\(LuminaFormat.yuanSpaced(totalCents))",
+            dSingle
+        ]
+        if rows.isEmpty {
+            out.append("当前暂无待报销项目")
+        } else {
+            for (idx, row) in rows.enumerated() {
+                let no = String(format: "%02d", idx + 1)
+                let amtText = row.amountCents > 0 ? LuminaFormat.yuanSpaced(row.amountCents) : "待填写金额"
+                out.append("[\(no)] \(row.dateText)  |  \(row.category)  |  \(amtText)")
+                if !row.note.isEmpty {
+                    out.append("     备注：\(row.note)")
+                }
+                if idx < rows.count - 1 {
+                    out.append("     - - - - - - - - - - - - - - - - - -")
+                }
+            }
+        }
+        out.append(dSingle)
+        out.append("合    计：共 \(rows.count) 笔 · \(LuminaFormat.yuanSpaced(totalCents))")
+        out.append(dDouble)
+        out.append("由 Heynote 随手一记生成")
+        return out.joined(separator: "\n")
     }
 }
 

@@ -20,6 +20,7 @@ struct QuickAddTransactionView: View {
     @State private var showDatePicker = false
     @State private var isReimbursable = false
     @State private var excludeFromStats = false
+    @State private var showDeleteConfirm = false
 
     // Installment state (only for new non-transfer transactions)
     @State private var showInstallmentSheet = false
@@ -27,6 +28,40 @@ struct QuickAddTransactionView: View {
     @State private var installmentRepayDay: Int = Calendar.current.component(.day, from: Date())
     @State private var installmentShortAdvance: Int = 0
     @State private var installmentStartDate: Date = Date()
+
+    init(
+        editingTx: LedgerTransaction? = nil,
+        initialType: TransactionType = .expense,
+        initialDate: Date? = nil,
+        preferMilkTeaCategory: Bool = false
+    ) {
+        self.editingTx = editingTx
+        self.initialType = initialType
+        self.initialDate = initialDate
+        self.preferMilkTeaCategory = preferMilkTeaCategory
+
+        if let tx = editingTx {
+            _txType = State(initialValue: tx.txType)
+            _expr = State(initialValue: LuminaFormat.centsToInput(tx.amountCents))
+            _feeText = State(initialValue: tx.feeCents > 0 ? LuminaFormat.centsToInput(tx.feeCents) : "")
+            _note = State(initialValue: tx.note)
+            _selectedDate = State(initialValue: Date(ms: tx.occurredAt))
+            _selectedCategoryId = State(initialValue: tx.categoryId ?? "")
+            _selectedAccountId = State(initialValue: tx.accountId)
+            _selectedTargetAccountId = State(initialValue: tx.targetAccountId ?? "")
+            _isReimbursable = State(initialValue: tx.reimbursable)
+            _excludeFromStats = State(initialValue: tx.excluded)
+            _installmentPeriods = State(initialValue: 1)
+            _installmentStartDate = State(initialValue: Date(ms: tx.occurredAt))
+            _installmentRepayDay = State(initialValue: Calendar.current.component(.day, from: Date(ms: tx.occurredAt)))
+        } else {
+            let initD = initialDate ?? Date()
+            _txType = State(initialValue: initialType)
+            _selectedDate = State(initialValue: initD)
+            _installmentStartDate = State(initialValue: initD)
+            _installmentRepayDay = State(initialValue: Calendar.current.component(.day, from: initD))
+        }
+    }
 
     private var enabledCategories: [Category] {
         let kind = txType == .income ? "INCOME" : "EXPENSE"
@@ -99,8 +134,11 @@ struct QuickAddTransactionView: View {
                                             .clipShape(Capsule())
                                     }
                                     if installmentPeriods > 1 && editingTx == nil && txType != .transfer {
-                                        Text("分期 \(installmentPeriods)期 · 每月\(installmentRepayDay)日")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                                        let perTxt = evaluatedCents > 0
+                                            ? " · 每期约 \(LuminaFormat.yuan(max(Int64(1), evaluatedCents / Int64(installmentPeriods))))"
+                                            : ""
+                                        Text("分期 \(installmentPeriods)期\(perTxt)")
+                                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                             .foregroundColor(p.primary)
                                             .padding(.horizontal, 8).padding(.vertical, 2)
                                             .background(p.primarySoft)
@@ -351,14 +389,24 @@ struct QuickAddTransactionView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
-                if let edit = editingTx {
+                if editingTx != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("删除", role: .destructive) {
-                            store.deleteTransaction(edit.id)
-                            dismiss()
+                            showDeleteConfirm = true
                         }
                     }
                 }
+            }
+            .alert("确认删除这笔账单？", isPresented: $showDeleteConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("确认删除", role: .destructive) {
+                    if let edit = editingTx {
+                        store.deleteTransaction(edit.id)
+                    }
+                    dismiss()
+                }
+            } message: {
+                Text("删除后将同步回滚对应账户余额。")
             }
             .onAppear(perform: setupInitialState)
             .sheet(isPresented: $showInstallmentSheet) {
@@ -376,10 +424,33 @@ struct QuickAddTransactionView: View {
         let draftPeriods = max(2, installmentPeriods == 1 ? 6 : installmentPeriods)
         let pastCount = max(0, min(draftPeriods - 1, elapsed))
         let generatedNow = max(1, min(draftPeriods, elapsed + 1))
+        let totalCents = evaluatedCents
+        let perPeriodCents: Int64 = totalCents > 0 ? max(Int64(1), totalCents / Int64(draftPeriods)) : 0
+        let firstPeriodExtra: Int64 = totalCents > 0 ? max(Int64(0), totalCents - perPeriodCents * Int64(draftPeriods)) : 0
 
         return NavigationStack {
             Form {
-                Section("分期期数（每期金额为当前输入金额）") {
+                Section("分期期数（输入金额为总金额，按期数平摊）") {
+                    if totalCents > 0 {
+                        HStack {
+                            Text("总金额 \(LuminaFormat.yuan(totalCents))")
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                .foregroundColor(p.textSecondary)
+                            Spacer()
+                            Text("每期约 \(LuminaFormat.yuan(perPeriodCents))")
+                                .font(.system(size: 14, weight: .bold).monospacedDigit())
+                                .foregroundColor(p.primary)
+                        }
+                        if firstPeriodExtra > 0 {
+                            Text("余数 \(LuminaFormat.yuan(firstPeriodExtra)) 自动计入第 1 期，确保总和分毫不差（区别于固定周期收支）")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(p.textMuted)
+                        }
+                    } else {
+                        Text("请输入分期总金额，保存时自动按「总金额 ÷ 期数」计算每期还款额（区别于固定周期收支）")
+                            .font(.system(size: 12))
+                            .foregroundColor(p.textMuted)
+                    }
                     HStack(spacing: 8) {
                         ForEach([3, 6, 12, 24], id: \.self) { n in
                             let sel = draftPeriods == n
@@ -515,6 +586,11 @@ struct QuickAddTransactionView: View {
             } else {
                 occurredMs = LuminaFormat.occurredAtMs(forDate: selectedDate)
             }
+            let resolvedReimb: Int = {
+                if txType == .transfer { return 0 }
+                if let edit = editingTx, edit.isReimbursed && !isReimbursable { return 2 }
+                return isReimbursable ? 1 : 0
+            }()
             let tx = LedgerTransaction(
                 id: editingTx?.id ?? "",
                 ledgerId: store.activeLedgerId,
@@ -527,7 +603,7 @@ struct QuickAddTransactionView: View {
                 occurredAt: occurredMs,
                 note: note,
                 recurringRuleId: editingTx?.recurringRuleId,
-                isReimbursable: (txType != .transfer && isReimbursable) ? 1 : 0,
+                isReimbursable: resolvedReimb,
                 excludeFromStats: excludeFromStats ? 1 : 0,
                 createdBy: editingTx?.createdBy,
                 updatedBy: store.currentUser?.id,

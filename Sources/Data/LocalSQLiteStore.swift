@@ -309,4 +309,153 @@ final class LocalSQLiteStore {
         acc.updatedAt = now
         upsertUnsafe(table: .accounts, id: acc.id, scopeId: acc.ledgerId, updatedAt: acc.updatedAt, deletedAt: acc.deletedAt, value: acc)
     }
+
+    // MARK: - 30-Day Recycle Bin (Query & One-Tap Restore)
+
+    private func queryDeletedOnlyUnsafe<T: Decodable>(table: Table, sinceMs: Int64) -> [T] {
+        guard let db else { return [] }
+        let sql = "SELECT payload_json FROM entities WHERE table_name = ? AND deleted_at IS NOT NULL AND deleted_at >= ? ORDER BY deleted_at DESC;"
+        var stmt: OpaquePointer?
+        var out: [T] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, table.rawValue, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int64(stmt, 2, sinceMs)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let cStr = sqlite3_column_text(stmt, 0) {
+                    let str = String(cString: cStr)
+                    if let data = str.data(using: .utf8),
+                       let obj = try? decoder.decode(T.self, from: data) {
+                        out.append(obj)
+                    }
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+        return out
+    }
+
+    func loadRecentDeletedEntries(retentionDays: Int = 30) -> [RecycleBinEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date.nowMs
+        let retentionMs = Int64(retentionDays) * 86_400_000
+        let cutoff = now - retentionMs
+        let categories: [Category] = queryUnsafe(table: .categories, scopeId: nil, includeDeleted: true)
+        let catMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+
+        func remainDays(_ delAt: Int64) -> Int {
+            let left = (delAt + retentionMs) - now
+            return max(1, Int((left + 86_399_999) / 86_400_000))
+        }
+
+        var entries: [RecycleBinEntry] = []
+
+        let delTxs: [LedgerTransaction] = queryDeletedOnlyUnsafe(table: .transactions, sinceMs: cutoff)
+        for tx in delTxs {
+            guard let del = tx.deletedAt else { continue }
+            let catName = tx.categoryId.flatMap { catMap[$0] } ?? tx.txType.label
+            let prefix = tx.txType == .income ? "+" : (tx.txType == .expense ? "-" : "")
+            entries.append(RecycleBinEntry(
+                kind: .transaction,
+                id: tx.id,
+                title: tx.note.isEmpty ? catName : "\(catName) · \(tx.note)",
+                subtitle: "删除于 \(LuminaFormat.dotDateHour(fromMs: del))",
+                amountText: "\(prefix)\(LuminaFormat.yuan(tx.amountCents))",
+                deletedAt: del,
+                daysRemaining: remainDays(del)
+            ))
+        }
+
+        let delMemos: [MemoItem] = queryDeletedOnlyUnsafe(table: .memos, sinceMs: cutoff)
+        for m in delMemos {
+            guard let del = m.deletedAt else { continue }
+            entries.append(RecycleBinEntry(
+                kind: .memo,
+                id: m.id,
+                title: m.title.isEmpty ? "未命名备忘" : m.title,
+                subtitle: "\(m.tag) · 删除于 \(LuminaFormat.dotDateHour(fromMs: del))",
+                amountText: nil,
+                deletedAt: del,
+                daysRemaining: remainDays(del)
+            ))
+        }
+
+        let delAnns: [AnniversaryItem] = queryDeletedOnlyUnsafe(table: .anniversaries, sinceMs: cutoff)
+        for a in delAnns {
+            guard let del = a.deletedAt else { continue }
+            entries.append(RecycleBinEntry(
+                kind: .anniversary,
+                id: a.id,
+                title: a.title,
+                subtitle: "\(a.category) · 删除于 \(LuminaFormat.dotDateHour(fromMs: del))",
+                amountText: nil,
+                deletedAt: del,
+                daysRemaining: remainDays(del)
+            ))
+        }
+
+        let delAssets: [OwnedAsset] = queryDeletedOnlyUnsafe(table: .ownedAssets, sinceMs: cutoff)
+        for ast in delAssets {
+            guard let del = ast.deletedAt else { continue }
+            entries.append(RecycleBinEntry(
+                kind: .asset,
+                id: ast.id,
+                title: ast.name,
+                subtitle: "\(ast.category) · 删除于 \(LuminaFormat.dotDateHour(fromMs: del))",
+                amountText: LuminaFormat.yuan(ast.totalValueCents),
+                deletedAt: del,
+                daysRemaining: remainDays(del)
+            ))
+        }
+
+        return entries.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    func restoreDeletedEntry(kind: RecycleItemKind, id: String, userId: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date.nowMs
+        exec("BEGIN IMMEDIATE;")
+        var restored = false
+
+        switch kind {
+        case .transaction:
+            let all: [LedgerTransaction] = queryUnsafe(table: .transactions, scopeId: nil, includeDeleted: true)
+            if var tx = all.first(where: { $0.id == id && $0.deletedAt != nil }) {
+                tx.deletedAt = nil
+                tx.updatedAt = now
+                if let uid = userId { tx.updatedBy = uid }
+                upsertUnsafe(table: .transactions, id: tx.id, scopeId: tx.ledgerId, updatedAt: now, deletedAt: nil, value: tx)
+                applyBalanceEffectUnsafe(tx: tx, reverse: false, now: now)
+                restored = true
+            }
+        case .memo:
+            let all: [MemoItem] = queryUnsafe(table: .memos, scopeId: nil, includeDeleted: true)
+            if var m = all.first(where: { $0.id == id && $0.deletedAt != nil }) {
+                m.deletedAt = nil
+                m.updatedAt = now
+                upsertUnsafe(table: .memos, id: m.id, scopeId: m.userId, updatedAt: now, deletedAt: nil, value: m)
+                restored = true
+            }
+        case .anniversary:
+            let all: [AnniversaryItem] = queryUnsafe(table: .anniversaries, scopeId: nil, includeDeleted: true)
+            if var a = all.first(where: { $0.id == id && $0.deletedAt != nil }) {
+                a.deletedAt = nil
+                a.updatedAt = now
+                upsertUnsafe(table: .anniversaries, id: a.id, scopeId: a.userId, updatedAt: now, deletedAt: nil, value: a)
+                restored = true
+            }
+        case .asset:
+            let all: [OwnedAsset] = queryUnsafe(table: .ownedAssets, scopeId: nil, includeDeleted: true)
+            if var ast = all.first(where: { $0.id == id && $0.deletedAt != nil }) {
+                ast.deletedAt = nil
+                ast.updatedAt = now
+                upsertUnsafe(table: .ownedAssets, id: ast.id, scopeId: ast.ledgerId, updatedAt: now, deletedAt: nil, value: ast)
+                restored = true
+            }
+        }
+
+        exec("COMMIT;")
+        return restored
+    }
 }

@@ -10,15 +10,12 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "1"
-    PRODUCT_NAME: LuminaLedger
+    MARKETING_VERSION: "2.1.0"
+    CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     ENABLE_BITCODE: NO
     TARGETED_DEVICE_FAMILY: "1,2"
-    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
 targets:
   LuminaLedger:
@@ -30,12 +27,40 @@ targets:
       - path: Resources/Assets.xcassets
     settings:
       base:
+        PRODUCT_NAME: LuminaLedger
         PRODUCT_BUNDLE_IDENTIFIER: com.luminaledger.app
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
         OTHER_LDFLAGS: "$(inherited) -lsqlite3"
     dependencies:
+      - target: HeynoteWidgetExtension
+        embed: true
       - sdk: libsqlite3.tbd
       - sdk: UserNotifications.framework
       - sdk: PhotosUI.framework
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
+      - sdk: Vision.framework
+
+  HeynoteWidgetExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: WidgetExtension
+      - path: Sources/Data/WidgetSharedBridge.swift
+    settings:
+      base:
+        PRODUCT_NAME: HeynoteWidgetExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.luminaledger.app.widget
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: WidgetExtension/Info.plist
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework

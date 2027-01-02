@@ -25,6 +25,14 @@ enum MainTabItem: Int, CaseIterable {
     }
 }
 
+private struct QuickAddTarget: Identifiable {
+    let id = UUID()
+    let editingTx: LedgerTransaction?
+    let initialType: TransactionType
+    let initialDate: Date?
+    let preferMilkTea: Bool
+}
+
 @main
 struct LuminaLedgerApp: App {
     @StateObject private var store = AppStore()
@@ -48,12 +56,18 @@ private struct RootContainerView: View {
     @EnvironmentObject var store: AppStore
     @State private var showSplash = true
     @State private var currentTab: MainTabItem = .home
+    @State private var appsPath: [AppHubRoute] = []
 
-    @State private var showQuickAdd = false
-    @State private var editingTx: LedgerTransaction? = nil
-    @State private var quickAddDate: Date? = nil
-    @State private var quickAddMilkTea = false
+    @State private var quickAddTarget: QuickAddTarget? = nil
     @State private var showLedgersSheet = false
+    @State private var showSmartTextSheet = false
+    @State private var showScreenshotOCRSheet = false
+    @State private var screenshotOCRPayload: PendingOCRAmountPayload? = nil
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var shouldHideBottomDock: Bool {
+        currentTab == .apps && !appsPath.isEmpty
+    }
 
     var body: some View {
         let p = store.themeStyle.palette
@@ -62,54 +76,44 @@ private struct RootContainerView: View {
                 AuthView()
             } else {
                 ZStack(alignment: .bottom) {
-                    Group {
-                        switch currentTab {
-                        case .home:
-                            HomeView(
-                                onEditTransaction: { tx in
-                                    editingTx = tx; quickAddDate = nil; quickAddMilkTea = false; showQuickAdd = true
-                                },
-                                onNavigateToStats: { currentTab = .stats },
-                                onOpenLedgersManager: { showLedgersSheet = true }
-                            )
-                        case .stats:
-                            PlanningView(
-                                onEditTransaction: { tx in
-                                    editingTx = tx; quickAddDate = nil; quickAddMilkTea = false; showQuickAdd = true
-                                }
-                            )
-                        case .apps:
-                            AppsHubView()
-                        case .mine:
-                            MineView(
-                                onQuickAdd: { date, isMilkTea in
-                                    editingTx = nil; quickAddDate = date; quickAddMilkTea = isMilkTea; showQuickAdd = true
-                                },
-                                onEditTransaction: { tx in
-                                    editingTx = tx; quickAddDate = nil; quickAddMilkTea = false; showQuickAdd = true
-                                },
-                                onNavigateToBudgets: { currentTab = .stats }
-                            )
-                        }
-                    }
+                    tabContent
 
-                    // Bottom 5-Slot Floating Dock: 首页 / 统计 / + / 应用 / 我的
-                    floatingBottomDock
+                    // Bottom 5-Slot Floating Dock: 进入应用子页面时自动隐藏，避免误触
+                    if !shouldHideBottomDock {
+                        floatingBottomDock
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(.easeOut(duration: 0.2), value: shouldHideBottomDock)
                 .fullScreenCover(isPresented: $showLedgersSheet) {
                     LedgersAndFriendsView(initialTab: 0)
                 }
-                .sheet(isPresented: $showQuickAdd) {
+                .sheet(item: $quickAddTarget) { target in
                     QuickAddTransactionView(
-                        editingTx: editingTx,
-                        initialType: editingTx?.txType ?? .expense,
-                        initialDate: quickAddDate,
-                        preferMilkTeaCategory: quickAddMilkTea
+                        editingTx: target.editingTx,
+                        initialType: target.initialType,
+                        initialDate: target.initialDate,
+                        preferMilkTeaCategory: target.preferMilkTea
                     )
+                }
+                .sheet(isPresented: $showSmartTextSheet) {
+                    SmartTextBookkeepSheet()
+                }
+                .sheet(isPresented: $showScreenshotOCRSheet, onDismiss: { screenshotOCRPayload = nil }) {
+                    ScreenshotOCRBookkeepSheet(initialPayload: screenshotOCRPayload)
                 }
             }
 
-            // Top Sync Thin Progress Bar
+            if let milestone = store.savingsMilestoneEvent {
+                SavingsMilestoneConfettiOverlay(
+                    event: milestone,
+                    hapticEnabled: store.hapticEnabled,
+                    palette: p,
+                    onDismiss: { store.clearSavingsMilestone() }
+                )
+                .zIndex(90)
+            }
+
             if store.isSyncing {
                 VStack {
                     ProgressView()
@@ -120,44 +124,14 @@ private struct RootContainerView: View {
                 .ignoresSafeArea(edges: .horizontal)
             }
 
-            // 0.5s Top Floating Pill Toast Banner
             if let toast = store.banner {
-                VStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: toast.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                            .foregroundColor(toast.isError ? p.expense : p.primary)
-                        Text(toast.message)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(p.textPrimary)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .background(Color.white.opacity(0.96))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke((toast.isError ? p.expense : p.primary).opacity(0.25), lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.10), radius: 12, y: 6)
-                    .padding(.top, 10)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
+                toastOverlay(toast)
             }
 
-            // Launch Splash Overlay
             if showSplash {
-                LuminaBackdrop {
-                    VStack(spacing: 16) {
-                        Image("AppLogo")
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 108, height: 108)
-                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                            .shadow(color: p.primary.opacity(0.24), radius: 18, y: 10)
-                        Text("Heynote").font(.system(size: 26, weight: .bold)).foregroundColor(p.textPrimary)
-                        Text("随手一记，记录生活").font(.system(size: 13.5)).foregroundColor(p.textMuted)
-                    }
-                }
-                .transition(.opacity)
-                .zIndex(99)
+                splashOverlay
+                    .transition(.opacity)
+                    .zIndex(99)
             }
         }
         .animation(.easeOut(duration: 0.25), value: store.banner)
@@ -165,6 +139,113 @@ private struct RootContainerView: View {
         .task {
             try? await Task.sleep(nanoseconds: 900_000_000)
             showSplash = false
+            checkPendingScreenshotOCR()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                checkPendingScreenshotOCR()
+            }
+        }
+        .onOpenURL { url in
+            handleDeepLink(url)
+        }
+    }
+
+    private func checkPendingScreenshotOCR() {
+        guard store.isLoggedIn else { return }
+        if let pending = WidgetSharedBridge.consumePendingOCR() {
+            screenshotOCRPayload = pending
+            showScreenshotOCRSheet = true
+        }
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard store.isLoggedIn, url.scheme?.lowercased() == "heynote" else { return }
+        switch url.host?.lowercased() ?? "" {
+        case "quickadd":
+            quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: nil, preferMilkTea: false)
+        case "smart-text":
+            showSmartTextSheet = true
+        case "screenshot-ocr":
+            screenshotOCRPayload = WidgetSharedBridge.consumePendingOCR()
+            showScreenshotOCRSheet = true
+        default:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch currentTab {
+        case .home:
+            HomeView(
+                onEditTransaction: { tx in
+                    quickAddTarget = QuickAddTarget(editingTx: tx, initialType: tx.txType, initialDate: nil, preferMilkTea: false)
+                },
+                onNavigateToStats: { currentTab = .stats },
+                onOpenLedgersManager: { showLedgersSheet = true }
+            )
+        case .stats:
+            PlanningView(
+                onEditTransaction: { tx in
+                    quickAddTarget = QuickAddTarget(editingTx: tx, initialType: tx.txType, initialDate: nil, preferMilkTea: false)
+                }
+            )
+        case .apps:
+            AppsHubView(path: $appsPath)
+        case .mine:
+            MineView(
+                onQuickAdd: { date, isMilkTea in
+                    quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: date, preferMilkTea: isMilkTea)
+                },
+                onEditTransaction: { tx in
+                    quickAddTarget = QuickAddTarget(editingTx: tx, initialType: tx.txType, initialDate: nil, preferMilkTea: false)
+                },
+                onNavigateToBudgets: { currentTab = .stats },
+                onOpenSmartText: { showSmartTextSheet = true },
+                onOpenScreenshotOCR: {
+                    screenshotOCRPayload = nil
+                    showScreenshotOCRSheet = true
+                }
+            )
+        }
+    }
+
+    private func toastOverlay(_ toast: ToastBannerItem) -> some View {
+        let p = store.themeStyle.palette
+        return VStack {
+            HStack(spacing: 8) {
+                Image(systemName: toast.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundColor(toast.isError ? p.expense : p.primary)
+                Text(toast.message)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(p.textPrimary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.96))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke((toast.isError ? p.expense : p.primary).opacity(0.25), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.10), radius: 12, y: 6)
+            .padding(.top, 10)
+            Spacer()
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var splashOverlay: some View {
+        let p = store.themeStyle.palette
+        return LuminaBackdrop {
+            VStack(spacing: 16) {
+                Image("AppLogo")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 108, height: 108)
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .shadow(color: p.primary.opacity(0.24), radius: 18, y: 10)
+                Text("Heynote").font(.system(size: 26, weight: .bold)).foregroundColor(p.textPrimary)
+                Text("随手一记，记录生活").font(.system(size: 13.5)).foregroundColor(p.textMuted)
+            }
         }
     }
 
@@ -174,24 +255,24 @@ private struct RootContainerView: View {
             dockButton(.home)
             dockButton(.stats)
 
-            // Center Protruding '+' Button
-            Button {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [p.primaryLight, p.primary], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 52, height: 52)
+                    .shadow(color: p.primary.opacity(0.32), radius: 10, y: 5)
+                Image(systemName: "plus")
+                    .font(.system(size: 23, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            .offset(y: -8)
+            .contentShape(Circle())
+            .onLongPressGesture(minimumDuration: 1.0, maximumDistance: 24) {
+                HapticManager.confirm(enabled: store.hapticEnabled)
+                showSmartTextSheet = true
+            }
+            .onTapGesture {
                 HapticManager.keyTap(enabled: store.hapticEnabled)
-                editingTx = nil
-                quickAddDate = nil
-                quickAddMilkTea = false
-                showQuickAdd = true
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: [p.primaryLight, p.primary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 52, height: 52)
-                        .shadow(color: p.primary.opacity(0.32), radius: 10, y: 5)
-                    Image(systemName: "plus")
-                        .font(.system(size: 23, weight: .bold))
-                        .foregroundColor(.white)
-                }
-                .offset(y: -8)
+                quickAddTarget = QuickAddTarget(editingTx: nil, initialType: .expense, initialDate: nil, preferMilkTea: false)
             }
             .frame(maxWidth: .infinity)
 
@@ -216,6 +297,9 @@ private struct RootContainerView: View {
         let active = currentTab == tab
         return Button {
             HapticManager.keyTap(enabled: store.hapticEnabled)
+            if currentTab == .apps && tab == .apps {
+                appsPath.removeAll()
+            }
             currentTab = tab
         } label: {
             VStack(spacing: 3) {

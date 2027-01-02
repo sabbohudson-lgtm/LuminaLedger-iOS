@@ -27,6 +27,7 @@ final class PreferencesManager {
         static let goodItemChannels = "lumina_ios_good_item_channels"
         static let goodItemCategories = "lumina_ios_good_item_categories"
         static let dailyReminder = "lumina_ios_daily_reminder"
+        static let moduleReminderConfig = "lumina_ios_module_reminder_config"
         static let customReminders = "lumina_ios_custom_reminders"
     }
 
@@ -199,6 +200,21 @@ final class PreferencesManager {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 defaults.set(data, forKey: Keys.dailyReminder)
+            }
+        }
+    }
+
+    var moduleReminderConfig: AppModuleReminderConfig {
+        get {
+            guard let data = defaults.data(forKey: Keys.moduleReminderConfig),
+                  let cfg = try? JSONDecoder().decode(AppModuleReminderConfig.self, from: data) else {
+                return AppModuleReminderConfig()
+            }
+            return cfg
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.moduleReminderConfig)
             }
         }
     }

@@ -9,8 +9,10 @@ struct GoodItemsView: View {
     @State private var minRating = 0 // 0 = 全部, 5 = 5星, 4 = 4星+
 
     @State private var viewing: GoodItem? = nil
-    @State private var editing: GoodItem? = nil
-    @State private var showEditor = false
+    @State private var repurchasing: GoodItem? = nil
+    @State private var showImportFromBill = false
+    @State private var editorBox: EditorBox<GoodItem>? = nil
+    @State private var pendingDeleteId: String? = nil
     @State private var showTagManager = false
 
     private let accent = Color(hex: "#D97559")
@@ -114,64 +116,7 @@ struct GoodItemsView: View {
                         }
                     } else {
                         ForEach(filteredItems) { item in
-                            Button { viewing = item } label: {
-                                LuminaCard(cornerRadius: 18, padding: 14) {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        HStack(alignment: .top) {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                HStack(spacing: 6) {
-                                                    Text(item.name)
-                                                        .font(.system(size: 15.5, weight: .bold))
-                                                        .foregroundColor(p.textPrimary)
-                                                        .lineLimit(1)
-                                                    if !item.brand.isEmpty {
-                                                        Text(item.brand)
-                                                            .font(.system(size: 10.5, weight: .semibold))
-                                                            .foregroundColor(accent)
-                                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                                            .background(accentSoft)
-                                                            .clipShape(Capsule())
-                                                    }
-                                                }
-                                                starRow(rating: item.rating, size: 11.5)
-                                            }
-                                            Spacer()
-                                            VStack(alignment: .trailing, spacing: 2) {
-                                                Text(LuminaFormat.yuan(item.priceCents, hidden: store.hideAmounts))
-                                                    .font(.system(size: 15.5, weight: .bold).monospacedDigit())
-                                                    .foregroundColor(p.textPrimary)
-                                                Text("×\(item.quantity)")
-                                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                                    .foregroundColor(p.textMuted)
-                                            }
-                                        }
-
-                                        HStack(spacing: 6) {
-                                            tagChip(item.category, fg: p.primary, bg: p.primarySoft)
-                                            tagChip(item.channel, fg: Color(hex: "#2FA37E"), bg: Color(hex: "#E4F6EE"))
-                                            if !item.shop.isEmpty {
-                                                Text(item.shop)
-                                                    .font(.system(size: 11))
-                                                    .foregroundColor(p.textMuted)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer()
-                                        }
-
-                                        if !item.note.isEmpty {
-                                            Text(item.note)
-                                                .font(.system(size: 12.5))
-                                                .foregroundColor(p.textSecondary)
-                                                .lineLimit(2)
-                                        }
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button { editing = item; showEditor = true } label: { Label("编辑好物", systemImage: "pencil") }
-                                Button(role: .destructive) { store.deleteGoodItem(item.id) } label: { Label("删除好物", systemImage: "trash") }
-                            }
+                            goodItemRow(item)
                         }
                     }
                 }
@@ -189,12 +134,34 @@ struct GoodItemsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showImportFromBill = true } label: { Image(systemName: "doc.text.magnifyingglass") }
                 Button { showTagManager = true } label: { Image(systemName: "tag") }
-                Button { editing = nil; showEditor = true } label: { Image(systemName: "plus") }
+                Button { editorBox = EditorBox(item: nil) } label: { Image(systemName: "plus") }
             }
         }
         .sheet(item: $viewing) { item in detailSheet(item) }
-        .sheet(isPresented: $showEditor) { GoodItemEditorSheet(editing: editing) }
+        .sheet(item: $repurchasing) { item in RepurchaseGoodSheet(item: item) }
+        .sheet(isPresented: $showImportFromBill) {
+            ImportGoodFromTxSheet { draft in
+                showImportFromBill = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    editorBox = EditorBox(item: draft)
+                }
+            }
+        }
+        .sheet(item: $editorBox) { box in GoodItemEditorSheet(editing: box.item) }
+        .alert("确认删除这件好物？", isPresented: Binding(
+            get: { pendingDeleteId != nil },
+            set: { if !$0 { pendingDeleteId = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteId = nil }
+            Button("确认删除", role: .destructive) {
+                if let id = pendingDeleteId { store.deleteGoodItem(id) }
+                pendingDeleteId = nil
+            }
+        } message: {
+            Text("删除后无法恢复。")
+        }
         .sheet(isPresented: $showTagManager) {
             GoodItemTagsManagerSheet(
                 onDeletedCategory: { deleted in
@@ -249,29 +216,110 @@ struct GoodItemsView: View {
         }
     }
 
-    private func detailSheet(_ item: GoodItem) -> some View {
+    private func goodItemRow(_ item: GoodItem) -> some View {
         let p = store.themeStyle.palette
-        return NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
+        let actions = [
+            SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primarySoft, fgColor: p.primary) {
+                editorBox = EditorBox(item: item)
+            },
+            SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expenseSoft, fgColor: p.expense) {
+                pendingDeleteId = item.id
+            }
+        ]
+        return SwipeActionCard(actions: actions, onTap: { viewing = item }) {
+            LuminaCard(cornerRadius: 18, padding: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.name).font(.system(size: 20, weight: .bold)).foregroundColor(p.textPrimary)
-                            starRow(rating: item.rating, size: 15)
+                            HStack(spacing: 6) {
+                                Text(item.name)
+                                    .font(.system(size: 15.5, weight: .bold))
+                                    .foregroundColor(p.textPrimary)
+                                    .lineLimit(1)
+                                if !item.brand.isEmpty {
+                                    Text(item.brand)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(accent)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(accentSoft)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            starRow(rating: item.rating, size: 11.5)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(LuminaFormat.yuan(item.priceCents, hidden: store.hideAmounts))
-                                .font(.system(size: 20, weight: .bold).monospacedDigit()).foregroundColor(accent)
-                            Text("数量：\(item.quantity) 件").font(.system(size: 12)).foregroundColor(p.textMuted)
+                                .font(.system(size: 15.5, weight: .bold).monospacedDigit())
+                                .foregroundColor(p.textPrimary)
+                            Text("×\(item.quantity)")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundColor(p.textMuted)
                         }
                     }
-                    Divider()
+
+                    HStack(spacing: 6) {
+                        tagChip(item.category, fg: p.primary, bg: p.primarySoft)
+                        tagChip(item.channel, fg: Color(hex: "#2FA37E"), bg: Color(hex: "#E4F6EE"))
+                        if !item.shop.isEmpty {
+                            Text(item.shop)
+                                .font(.system(size: 11))
+                                .foregroundColor(p.textMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("上次购买 \(item.effectiveLastPurchaseDate.replacingOccurrences(of: "-", with: ".")) · 距今 \(item.daysSinceLastPurchase) 天")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundColor(p.textMuted)
+                        Spacer()
+                        if item.repurchaseCount > 0 {
+                            tagChip("已复购 \(item.repurchaseCount) 次", fg: Color(hex: "#16A37A"), bg: Color(hex: "#E4F6EE"))
+                        }
+                    }
+
+                    if !item.note.isEmpty {
+                        Text(item.note)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(p.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+        }
+        .contextMenu {
+            Button { editorBox = EditorBox(item: item) } label: { Label("编辑好物", systemImage: "pencil") }
+            Button(role: .destructive) { pendingDeleteId = item.id } label: { Label("删除好物", systemImage: "trash") }
+        }
+    }
+
+    private func detailSheet(_ item: GoodItem) -> some View {
+        let p = store.themeStyle.palette
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name).font(.system(size: 20, weight: .bold)).foregroundColor(p.textPrimary)
+                    starRow(rating: item.rating, size: 15)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(LuminaFormat.yuan(item.priceCents, hidden: store.hideAmounts))
+                        .font(.system(size: 20, weight: .bold).monospacedDigit()).foregroundColor(accent)
+                    Text("数量：\(item.quantity) 件").font(.system(size: 12)).foregroundColor(p.textMuted)
+                }
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
                     infoRow("品牌", item.brand.isEmpty ? "未填写" : item.brand)
                     infoRow("品类", item.category)
                     infoRow("购买渠道", item.channel)
                     infoRow("购买店铺", item.shop.isEmpty ? "未填写" : item.shop)
                     infoRow("总计估算", LuminaFormat.yuan(item.priceCents * Int64(max(1, item.quantity)), hidden: store.hideAmounts))
+                    infoRow("上次购买", "\(item.effectiveLastPurchaseDate.replacingOccurrences(of: "-", with: "."))（距今 \(item.daysSinceLastPurchase) 天）")
+                    infoRow("复购次数", item.repurchaseCount > 0 ? "已复购 \(item.repurchaseCount) 次" : "首次购入")
                     infoRow("更新时间", LuminaFormat.dotDateHour(fromMs: item.updatedAt))
                     if !item.note.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
@@ -281,19 +329,31 @@ struct GoodItemsView: View {
                         .padding(.top, 4)
                     }
                 }
-                .padding(20)
             }
-            .navigationTitle("好物详情")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("删除", role: .destructive) { viewing = nil; store.deleteGoodItem(item.id) }
+            DetailActionFooter(
+                deleteTitle: "确认删除这件好物？",
+                deleteMessage: "删除后无法恢复。",
+                extraLabel: "复购 +1",
+                extraTint: Color(hex: "#16A37A"),
+                onExtra: {
+                    viewing = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        repurchasing = item
+                    }
+                },
+                onDelete: {
+                    viewing = nil
+                    store.deleteGoodItem(item.id)
+                },
+                onEdit: {
+                    viewing = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        editorBox = EditorBox(item: item)
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑") { viewing = nil; editing = item; showEditor = true }.fontWeight(.bold)
-                }
-            }
+            )
         }
+        .padding(22)
         .presentationDetents([.medium, .large])
     }
 
@@ -312,18 +372,52 @@ private struct GoodItemEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let editing: GoodItem?
 
-    @State private var name = ""
-    @State private var brand = ""
-    @State private var channel = "淘宝"
+    @State private var name: String
+    @State private var brand: String
+    @State private var channel: String
     @State private var customChannelInput = ""
-    @State private var shop = ""
-    @State private var priceText = ""
-    @State private var category = "日用"
+    @State private var shop: String
+    @State private var priceText: String
+    @State private var category: String
     @State private var customCategoryInput = ""
-    @State private var quantity = 1
-    @State private var quantityText = "1"
-    @State private var rating = 5
-    @State private var note = ""
+    @State private var quantity: Int
+    @State private var quantityText: String
+    @State private var rating: Int
+    @State private var note: String
+    @State private var lastPurchaseDate: Date
+    @State private var repurchaseCount: Int
+
+    init(editing: GoodItem?) {
+        self.editing = editing
+        if let e = editing {
+            _name = State(initialValue: e.name)
+            _brand = State(initialValue: e.brand)
+            _channel = State(initialValue: e.channel)
+            _shop = State(initialValue: e.shop)
+            _priceText = State(initialValue: e.priceCents > 0 ? LuminaFormat.centsToInput(e.priceCents) : "")
+            _category = State(initialValue: e.category)
+            let q = max(1, e.quantity)
+            _quantity = State(initialValue: q)
+            _quantityText = State(initialValue: "\(q)")
+            _rating = State(initialValue: min(5, max(1, e.rating)))
+            _note = State(initialValue: e.note)
+            _lastPurchaseDate = State(initialValue: LuminaFormat.date(fromYmd: e.effectiveLastPurchaseDate))
+            _repurchaseCount = State(initialValue: max(0, e.repurchaseCount))
+        } else {
+            _name = State(initialValue: "")
+            _brand = State(initialValue: "")
+            _channel = State(initialValue: "淘宝")
+            _shop = State(initialValue: "")
+            _priceText = State(initialValue: "")
+            _category = State(initialValue: "日用")
+            _quantity = State(initialValue: 1)
+            _quantityText = State(initialValue: "1")
+            _rating = State(initialValue: 5)
+            _note = State(initialValue: "")
+            _lastPurchaseDate = State(initialValue: Date())
+            _repurchaseCount = State(initialValue: 0)
+        }
+    }
 
     var body: some View {
         let p = store.themeStyle.palette
@@ -415,11 +509,16 @@ private struct GoodItemEditorSheet: View {
                     }
                 }
 
+                Section("复购追踪") {
+                    DatePicker("上次购买日期", selection: $lastPurchaseDate, displayedComponents: .date)
+                    Stepper("已复购次数：\(repurchaseCount) 次", value: $repurchaseCount, in: 0...999)
+                }
+
                 Section("使用感受 / 备注") {
                     TextEditor(text: $note).frame(minHeight: 90)
                 }
             }
-            .navigationTitle(editing != nil ? "编辑好物" : "记录好物")
+            .navigationTitle((editing != nil && !(editing?.id.isEmpty ?? true)) ? "编辑好物" : "记录好物")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
@@ -444,6 +543,8 @@ private struct GoodItemEditorSheet: View {
                             quantity: finalQty,
                             rating: rating,
                             note: note,
+                            lastPurchasedAt: LuminaFormat.ymd(from: lastPurchaseDate),
+                            repurchaseCount: max(0, repurchaseCount),
                             createdAt: editing?.createdAt ?? Date.nowMs,
                             updatedAt: Date.nowMs,
                             deletedAt: nil
@@ -455,26 +556,185 @@ private struct GoodItemEditorSheet: View {
             }
             .onAppear {
                 if let e = editing {
-                    name = e.name
-                    brand = e.brand
-                    channel = e.channel
                     if !store.goodItemChannels.contains(e.channel) {
                         store.saveGoodItemChannels(store.goodItemChannels + [e.channel])
                     }
-                    shop = e.shop
-                    priceText = e.priceCents > 0 ? LuminaFormat.centsToInput(e.priceCents) : ""
-                    category = e.category
                     if !store.goodItemCategories.contains(e.category) {
                         store.saveGoodItemCategories(store.goodItemCategories + [e.category])
                     }
-                    quantity = max(1, e.quantity)
-                    quantityText = "\(quantity)"
-                    rating = e.rating
-                    note = e.note
                 } else {
-                    channel = store.goodItemChannels.first ?? "淘宝"
-                    category = store.goodItemCategories.first ?? "日用"
+                    if !store.goodItemChannels.contains(channel) {
+                        channel = store.goodItemChannels.first ?? "淘宝"
+                    }
+                    if !store.goodItemCategories.contains(category) {
+                        category = store.goodItemCategories.first ?? "日用"
+                    }
                 }
+            }
+        }
+    }
+}
+
+private struct RepurchaseGoodSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let item: GoodItem
+
+    @State private var alsoRecordBill: Bool
+    @State private var selectedAccountId = ""
+    @State private var selectedCategoryId = ""
+
+    init(item: GoodItem) {
+        self.item = item
+        _alsoRecordBill = State(initialValue: item.priceCents > 0)
+    }
+
+    private var expenseCats: [Category] {
+        store.snapshot.categories.filter { $0.enabled && $0.kind == "EXPENSE" }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("复购概览") {
+                    HStack {
+                        Text("物品名称")
+                        Spacer()
+                        Text(item.name).fontWeight(.semibold)
+                    }
+                    HStack {
+                        Text("复购次数")
+                        Spacer()
+                        Text("\(item.repurchaseCount) → \(item.repurchaseCount + 1) 次").foregroundColor(Color(hex: "#16A37A")).fontWeight(.bold)
+                    }
+                    HStack {
+                        Text("上次购买更新为")
+                        Spacer()
+                        Text(LuminaFormat.todayYmd()).foregroundColor(.secondary).monospacedDigit()
+                    }
+                }
+                if item.priceCents > 0 {
+                    Section("同步记账") {
+                        Toggle("同步记一笔支出（\(LuminaFormat.yuan(item.priceCents))）", isOn: $alsoRecordBill)
+                        if alsoRecordBill {
+                            if !store.snapshot.accounts.isEmpty {
+                                Picker("支出账户", selection: $selectedAccountId) {
+                                    ForEach(store.snapshot.accounts) { acc in Text(acc.name).tag(acc.id) }
+                                }
+                            }
+                            if !expenseCats.isEmpty {
+                                Picker("支出分类", selection: $selectedCategoryId) {
+                                    ForEach(expenseCats) { cat in Text(cat.name).tag(cat.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("复购 +1")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("确认复购") {
+                        store.repurchaseGoodItem(
+                            item,
+                            alsoRecordBill: alsoRecordBill && item.priceCents > 0,
+                            billAccountId: selectedAccountId.nilIfBlank,
+                            billCategoryId: selectedCategoryId.nilIfBlank
+                        )
+                        dismiss()
+                    }
+                    .fontWeight(.bold)
+                }
+            }
+            .onAppear {
+                if selectedAccountId.isEmpty { selectedAccountId = store.snapshot.accounts.first?.id ?? "" }
+                if selectedCategoryId.isEmpty {
+                    selectedCategoryId = expenseCats.first(where: { $0.name.contains("购物") || $0.name.contains("日用") })?.id
+                        ?? expenseCats.first?.id ?? ""
+                }
+            }
+        }
+    }
+}
+
+private struct ImportGoodFromTxSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let onPickDraft: (GoodItem) -> Void
+
+    @State private var query = ""
+
+    private var catMap: [String: Category] {
+        Dictionary(uniqueKeysWithValues: store.snapshot.categories.map { ($0.id, $0) })
+    }
+
+    private var candidates: [LedgerTransaction] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return store.snapshot.transactions
+            .filter { $0.txType == .expense && $0.deletedAt == nil }
+            .filter { tx in
+                if q.isEmpty { return true }
+                let cn = tx.categoryId.flatMap { catMap[$0]?.name }?.lowercased() ?? ""
+                return tx.note.lowercased().contains(q) || cn.contains(q)
+            }
+            .sorted { $0.occurredAt > $1.occurredAt }
+            .prefix(40)
+            .map { $0 }
+    }
+
+    var body: some View {
+        let p = store.themeStyle.palette
+        NavigationStack {
+            List {
+                Section {
+                    TextField("搜索账单备注或分类...", text: $query)
+                }
+                if candidates.isEmpty {
+                    Text("没有找到可导入的支出账单").foregroundColor(p.textMuted)
+                } else {
+                    ForEach(candidates) { tx in
+                        let catName = tx.categoryId.flatMap { catMap[$0]?.name } ?? "日用"
+                        let title = tx.note.isEmpty ? catName : tx.note
+                        let dateStr = LuminaFormat.ymd(fromMs: tx.occurredAt)
+                        Button {
+                            let matchedCat = store.goodItemCategories.first(where: { catName.contains($0) || $0.contains(String(catName.prefix(2))) })
+                                ?? store.goodItemCategories.first ?? "日用"
+                            let draft = GoodItem(
+                                id: "",
+                                userId: store.currentUser?.id ?? "",
+                                name: String(title.prefix(24)),
+                                channel: store.goodItemChannels.first ?? "淘宝",
+                                priceCents: tx.amountCents,
+                                category: matchedCat,
+                                quantity: 1,
+                                rating: 5,
+                                note: tx.note.isEmpty ? "来自账单：\(catName)" : "来自账单：\(catName) · \(tx.note)",
+                                lastPurchasedAt: dateStr,
+                                repurchaseCount: 0
+                            )
+                            onPickDraft(draft)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundColor(p.textPrimary).lineLimit(1)
+                                    Text("\(dateStr.replacingOccurrences(of: "-", with: ".")) · \(catName)")
+                                        .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                                }
+                                Spacer()
+                                Text(LuminaFormat.yuan(tx.amountCents, hidden: store.hideAmounts))
+                                    .font(.system(size: 14.5, weight: .bold).monospacedDigit())
+                                    .foregroundColor(Color(hex: "#D97559"))
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("从支出账单导入好物")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("关闭") { dismiss() } }
             }
         }
     }

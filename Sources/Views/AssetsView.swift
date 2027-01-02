@@ -6,8 +6,8 @@ struct AssetsView: View {
     @EnvironmentObject var store: AppStore
     @State private var selectedCategory = "全部"
     @State private var viewingAsset: OwnedAsset? = nil
-    @State private var editingAsset: OwnedAsset? = nil
-    @State private var showEditor = false
+    @State private var editorBox: EditorBox<OwnedAsset>? = nil
+    @State private var pendingDeleteId: String? = nil
     @State private var showCatMgr = false
     @State private var newCatName = ""
 
@@ -23,7 +23,6 @@ struct AssetsView: View {
         LuminaBackdrop {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 14) {
-                    // Summary Hero
                     LuminaCard(cornerRadius: 22, padding: 18) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("持有资产总价值（共 \(filteredAssets.count) 件）")
@@ -35,14 +34,11 @@ struct AssetsView: View {
                         }
                     }
 
-                    // Category Filter Chips
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(["全部"] + store.assetCategories, id: \.self) { cat in
                                 let active = selectedCategory == cat
-                                Button {
-                                    selectedCategory = cat
-                                } label: {
+                                Button { selectedCategory = cat } label: {
                                     Text(cat)
                                         .font(.system(size: 12.5, weight: active ? .bold : .medium))
                                         .foregroundColor(active ? .white : p.textSecondary)
@@ -61,38 +57,7 @@ struct AssetsView: View {
                         }
                     } else {
                         ForEach(filteredAssets) { item in
-                            Button { viewingAsset = item } label: {
-                                LuminaCard(cornerRadius: 18, padding: 14) {
-                                    HStack(spacing: 12) {
-                                        assetThumb(item.imageBase64)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                Text(item.name).font(.system(size: 15.5, weight: .bold)).foregroundColor(p.textPrimary).lineLimit(1)
-                                                Text(statusLabel(item.status))
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundColor(item.status == "RETIRED" ? p.textMuted : p.income)
-                                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(item.status == "RETIRED" ? p.surfaceElevated : p.incomeSoft)
-                                                    .clipShape(Capsule())
-                                            }
-                                            Text("\(item.category) · 持有 \(item.daysOwned) 天 · 购于 \(item.purchaseDate)")
-                                                .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
-                                        }
-                                        Spacer()
-                                        VStack(alignment: .trailing, spacing: 3) {
-                                            Text(LuminaFormat.yuanCompact(item.totalValueCents, hidden: store.hideAmounts))
-                                                .font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundColor(p.textPrimary)
-                                            Text(store.hideAmounts ? "****" : String(format: "¥%.2f/天", item.dailyYuan))
-                                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(p.primary)
-                                        }
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button { editingAsset = item; showEditor = true } label: { Label("编辑资产", systemImage: "pencil") }
-                                Button(role: .destructive) { store.deleteOwnedAsset(item.id) } label: { Label("删除资产", systemImage: "trash") }
-                            }
+                            assetRow(item)
                         }
                     }
                 }
@@ -105,25 +70,78 @@ struct AssetsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("分类") { showCatMgr = true }
-                Button {
-                    editingAsset = nil
-                    showEditor = true
-                } label: { Image(systemName: "plus") }
+                Button { editorBox = EditorBox(item: nil) } label: { Image(systemName: "plus") }
             }
         }
         .sheet(item: $viewingAsset) { asset in assetDetailSheet(asset) }
-        .sheet(isPresented: $showEditor) { AssetEditorSheet(editing: editingAsset) }
+        .sheet(item: $editorBox) { box in AssetEditorSheet(editing: box.item) }
         .sheet(isPresented: $showCatMgr) { assetCategoryMgrSheet }
+        .alert("确认删除这项资产？", isPresented: Binding(
+            get: { pendingDeleteId != nil },
+            set: { if !$0 { pendingDeleteId = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteId = nil }
+            Button("确认删除", role: .destructive) {
+                if let id = pendingDeleteId { store.deleteOwnedAsset(id) }
+                pendingDeleteId = nil
+            }
+        } message: {
+            Text("删除资产不会影响已记录的账单流水。")
+        }
+    }
+
+    private func assetRow(_ item: OwnedAsset) -> some View {
+        let p = store.themeStyle.palette
+        let actions = [
+            SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primarySoft, fgColor: p.primary) {
+                editorBox = EditorBox(item: item)
+            },
+            SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expenseSoft, fgColor: p.expense) {
+                pendingDeleteId = item.id
+            }
+        ]
+        return SwipeActionCard(actions: actions, onTap: { viewingAsset = item }) {
+            LuminaCard(cornerRadius: 18, padding: 14) {
+                HStack(spacing: 12) {
+                    assetThumb(item.imageBase64)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(item.name).font(.system(size: 15.5, weight: .bold)).foregroundColor(p.textPrimary).lineLimit(1)
+                            Text(statusLabel(item.status))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(item.status == "RETIRED" ? p.textMuted : p.income)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(item.status == "RETIRED" ? p.surfaceElevated : p.incomeSoft)
+                                .clipShape(Capsule())
+                        }
+                        Text("\(item.category) · 持有 \(item.daysOwned) 天 · 购于 \(item.purchaseDate)")
+                            .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(LuminaFormat.yuanCompact(item.totalValueCents, hidden: store.hideAmounts))
+                            .font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundColor(p.textPrimary)
+                        Text(store.hideAmounts ? "****" : String(format: "¥%.2f/天", item.dailyYuan))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundColor(p.primary)
+                    }
+                }
+            }
+        }
+        .contextMenu {
+            Button { editorBox = EditorBox(item: item) } label: { Label("编辑资产", systemImage: "pencil") }
+            Button(role: .destructive) { pendingDeleteId = item.id } label: { Label("删除资产", systemImage: "trash") }
+        }
     }
 
     @ViewBuilder
     private func assetThumb(_ urlOrBase64: String?) -> some View {
         let p = store.themeStyle.palette
-        if let raw = urlOrBase64, raw.hasPrefix("http"), let url = URL(string: raw) {
-            AsyncImage(url: url) { img in
-                img.resizable().scaledToFill()
-            } placeholder: {
-                p.primarySoft
+        if let raw = urlOrBase64, raw.hasPrefix("http") {
+            CachedRemoteImage(urlString: raw) {
+                ZStack {
+                    p.primarySoft
+                    Image(systemName: "photo").foregroundColor(p.primary.opacity(0.5))
+                }
             }
             .frame(width: 48, height: 48)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -152,50 +170,59 @@ struct AssetsView: View {
 
     private func assetDetailSheet(_ item: OwnedAsset) -> some View {
         let p = store.themeStyle.palette
-        return NavigationStack {
-            List {
-                Section {
-                    HStack { Text("购入价格"); Spacer(); Text(LuminaFormat.yuan(item.priceCents, hidden: store.hideAmounts)).monospacedDigit() }
-                    HStack { Text("含配件总价值"); Spacer(); Text(LuminaFormat.yuan(item.totalValueCents, hidden: store.hideAmounts)).fontWeight(.bold).monospacedDigit() }
-                    HStack { Text("日均成本"); Spacer(); Text(String(format: "¥%.2f / 天", item.dailyYuan)).foregroundColor(p.primary).fontWeight(.bold).monospacedDigit() }
-                    HStack { Text("购入日期"); Spacer(); Text(item.purchaseDate).monospacedDigit() }
-                    if let exp = item.expiryDate, !exp.isEmpty {
-                        HStack { Text("退役日期"); Spacer(); Text(exp).monospacedDigit() }
-                    }
-                    HStack { Text("状态 / 分类"); Spacer(); Text("\(statusLabel(item.status)) · \(item.category)") }
-                    if !item.note.isEmpty { HStack { Text("备注"); Spacer(); Text(item.note) } }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                assetThumb(item.imageBase64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.name).font(.system(size: 19, weight: .bold)).foregroundColor(p.textPrimary)
+                    Text("\(statusLabel(item.status)) · \(item.category)")
+                        .font(.system(size: 12.5)).foregroundColor(p.textMuted)
                 }
-                if !item.extras.isEmpty {
-                    Section("附加配件/维修费用") {
+                Spacer()
+            }
+            Divider()
+            ScrollView {
+                VStack(spacing: 10) {
+                    detailRow("购入价格", LuminaFormat.yuan(item.priceCents, hidden: store.hideAmounts))
+                    detailRow("含配件总价值", LuminaFormat.yuan(item.totalValueCents, hidden: store.hideAmounts))
+                    detailRow("日均成本", store.hideAmounts ? "****" : String(format: "¥%.2f / 天", item.dailyYuan))
+                    detailRow("购入日期", item.purchaseDate)
+                    if let exp = item.expiryDate, !exp.isEmpty { detailRow("退役日期", exp) }
+                    if !item.note.isEmpty { detailRow("备注", item.note) }
+                    if !item.extras.isEmpty {
+                        Divider()
                         ForEach(item.extras) { ex in
-                            HStack {
-                                Text(ex.name)
-                                Spacer()
-                                Text(LuminaFormat.yuan(ex.amountCents)).monospacedDigit()
-                            }
+                            detailRow("配件 · \(ex.name)", LuminaFormat.yuan(ex.amountCents, hidden: store.hideAmounts))
                         }
                     }
                 }
             }
-            .navigationTitle(item.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("删除", role: .destructive) {
-                        viewingAsset = nil
-                        store.deleteOwnedAsset(item.id)
+            DetailActionFooter(
+                deleteTitle: "确认删除这项资产？",
+                deleteMessage: "删除资产不会影响已记录的账单流水。",
+                onDelete: {
+                    viewingAsset = nil
+                    store.deleteOwnedAsset(item.id)
+                },
+                onEdit: {
+                    viewingAsset = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        editorBox = EditorBox(item: item)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑") {
-                        viewingAsset = nil
-                        editingAsset = item
-                        showEditor = true
-                    }.fontWeight(.bold)
-                }
-            }
+            )
         }
+        .padding(22)
         .presentationDetents([.medium, .large])
+    }
+
+    private func detailRow(_ k: String, _ v: String) -> some View {
+        let p = store.themeStyle.palette
+        return HStack {
+            Text(k).font(.system(size: 13.5)).foregroundColor(p.textMuted)
+            Spacer()
+            Text(v).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundColor(p.textPrimary)
+        }
     }
 
     private var assetCategoryMgrSheet: some View {
@@ -237,22 +264,47 @@ private struct AssetEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let editing: OwnedAsset?
 
-    @State private var name = ""
-    @State private var category = "电子设备"
-    @State private var priceText = ""
-    @State private var purchaseDate = Date()
-    @State private var status = "IN_USE"
-    @State private var retireDate = Date()
-    @State private var note = ""
-    @State private var extras: [AssetExtraItem] = []
+    @State private var name: String
+    @State private var category: String
+    @State private var priceText: String
+    @State private var purchaseDate: Date
+    @State private var status: String
+    @State private var retireDate: Date
+    @State private var note: String
+    @State private var extras: [AssetExtraItem]
     @State private var newExtraName = ""
     @State private var newExtraCost = ""
     @State private var alsoRecordBill = false
     @State private var billAccountId = ""
     @State private var billCategoryId = ""
     @State private var photoItem: PhotosPickerItem? = nil
-    @State private var uploadedImageUrl: String? = nil
+    @State private var uploadedImageUrl: String?
     @State private var isUploading = false
+
+    init(editing: OwnedAsset?) {
+        self.editing = editing
+        if let e = editing {
+            _name = State(initialValue: e.name)
+            _category = State(initialValue: e.category)
+            _priceText = State(initialValue: LuminaFormat.centsToInput(e.priceCents))
+            _purchaseDate = State(initialValue: LuminaFormat.date(fromYmd: e.purchaseDate))
+            _status = State(initialValue: e.status)
+            _retireDate = State(initialValue: e.expiryDate.map { LuminaFormat.date(fromYmd: $0) } ?? Date())
+            _note = State(initialValue: e.note)
+            _extras = State(initialValue: e.extras)
+            _uploadedImageUrl = State(initialValue: e.imageBase64)
+        } else {
+            _name = State(initialValue: "")
+            _category = State(initialValue: "电子设备")
+            _priceText = State(initialValue: "")
+            _purchaseDate = State(initialValue: Date())
+            _status = State(initialValue: "IN_USE")
+            _retireDate = State(initialValue: Date())
+            _note = State(initialValue: "")
+            _extras = State(initialValue: [])
+            _uploadedImageUrl = State(initialValue: nil)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -275,7 +327,7 @@ private struct AssetEditorSheet: View {
                     TextField("备注（选填）", text: $note)
                 }
 
-                Section("资产图片（选填，上传至图床同步）") {
+                Section("资产图片（选填，上传后自动缓存本地）") {
                     PhotosPicker(selection: $photoItem, matching: .images) {
                         HStack {
                             Image(systemName: "photo")
@@ -291,6 +343,7 @@ private struct AssetEditorSheet: View {
                                let jpeg = ui.jpegData(compressionQuality: 0.72) {
                                 let b64 = jpeg.base64EncodedString()
                                 if let remote = try? await store.uploadImageBase64(b64) {
+                                    LocalImageCache.shared.store(data: jpeg, forKey: remote)
                                     uploadedImageUrl = remote
                                 }
                             }
@@ -369,15 +422,14 @@ private struct AssetEditorSheet: View {
                 }
             }
             .onAppear {
-                if let e = editing {
-                    name = e.name; category = e.category; priceText = LuminaFormat.centsToInput(e.priceCents)
-                    purchaseDate = LuminaFormat.date(fromYmd: e.purchaseDate); status = e.status
-                    if let exp = e.expiryDate { retireDate = LuminaFormat.date(fromYmd: exp) }
-                    note = e.note; extras = e.extras; uploadedImageUrl = e.imageBase64
-                } else {
-                    category = store.assetCategories.first ?? "电子设备"
-                    billAccountId = store.snapshot.accounts.first?.id ?? ""
-                    billCategoryId = store.snapshot.categories.first(where: { $0.kind == "EXPENSE" && $0.enabled })?.id ?? ""
+                if editing == nil {
+                    if !store.assetCategories.contains(category) {
+                        category = store.assetCategories.first ?? "电子设备"
+                    }
+                    if billAccountId.isEmpty { billAccountId = store.snapshot.accounts.first?.id ?? "" }
+                    if billCategoryId.isEmpty {
+                        billCategoryId = store.snapshot.categories.first(where: { $0.kind == "EXPENSE" && $0.enabled })?.id ?? ""
+                    }
                 }
             }
         }

@@ -35,13 +35,13 @@ struct LuminaTimelineView: View {
     @State private var timerStartDate = Date()
 
     @State private var viewingEvent: TimelineEvent? = nil
-    @State private var editingEvent: TimelineEvent? = nil
-    @State private var showEventEditor = false
+    @State private var eventEditorBox: EditorBox<TimelineEvent>? = nil
     @State private var isBackfillMode = false
+    @State private var pendingDeleteEvent: TimelineEvent? = nil
 
     @State private var viewingTodo: TodoTask? = nil
-    @State private var editingTodo: TodoTask? = nil
-    @State private var showTodoEditor = false
+    @State private var todoEditorBox: EditorBox<TodoTask>? = nil
+    @State private var pendingDeleteTodo: TodoTask? = nil
     @State private var showCompletedTodos = false
 
     private var weekDates: [Date] {
@@ -78,9 +78,9 @@ struct LuminaTimelineView: View {
                     Button {
                         HapticManager.keyTap(enabled: store.hapticEnabled)
                         if activeTab == 0 {
-                            editingEvent = nil; isBackfillMode = false; showEventEditor = true
+                            isBackfillMode = false; eventEditorBox = EditorBox(item: nil)
                         } else {
-                            editingTodo = nil; showTodoEditor = true
+                            todoEditorBox = EditorBox(item: nil)
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -108,21 +108,52 @@ struct LuminaTimelineView: View {
             }.presentationDetents([.medium])
         }
         .sheet(item: $viewingEvent) { ev in eventDetailSheet(ev) }
-        .sheet(isPresented: $showEventEditor) {
+        .sheet(item: $eventEditorBox) { box in
             TimelineEventEditorSheet(
-                editing: editingEvent,
+                editing: box.item,
                 defaultDate: selectedDate,
                 isBackfill: isBackfillMode,
-                canStartTimer: editingEvent == nil && timerTitle == nil,
+                canStartTimer: box.item == nil && timerTitle == nil,
                 onStartTimer: { t, cat, icon, hex in
                     timerTitle = t; timerCategory = cat; timerIconKey = icon; timerColorHex = hex
                     timerStartHm = LuminaFormat.currentHm(); timerStartDate = Date()
-                    showEventEditor = false
+                    eventEditorBox = nil
                 }
             )
         }
-        .sheet(item: $viewingTodo) { task in TodoDetailSheet(task: task, onEdit: { viewingTodo = nil; editingTodo = task; showTodoEditor = true }) }
-        .sheet(isPresented: $showTodoEditor) { TodoTaskEditorSheet(editing: editingTodo) }
+        .sheet(item: $viewingTodo) { task in
+            TodoDetailSheet(task: task, onEdit: {
+                viewingTodo = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    todoEditorBox = EditorBox(item: task)
+                }
+            })
+        }
+        .sheet(item: $todoEditorBox) { box in TodoTaskEditorSheet(editing: box.item) }
+        .alert("确认删除这条时间线？", isPresented: Binding(
+            get: { pendingDeleteEvent != nil },
+            set: { if !$0 { pendingDeleteEvent = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteEvent = nil }
+            Button("确认删除", role: .destructive) {
+                if let ev = pendingDeleteEvent { store.deleteTimelineEvent(ev.id) }
+                pendingDeleteEvent = nil
+            }
+        } message: {
+            Text("删除后无法恢复，确定要继续吗？")
+        }
+        .alert("确认删除这条待办任务？", isPresented: Binding(
+            get: { pendingDeleteTodo != nil },
+            set: { if !$0 { pendingDeleteTodo = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteTodo = nil }
+            Button("确认删除", role: .destructive) {
+                if let t = pendingDeleteTodo { store.deleteTodoTask(t.id) }
+                pendingDeleteTodo = nil
+            }
+        } message: {
+            Text("删除后该任务及子任务将被移除。")
+        }
     }
 
     private func dockTabBtn(title: String, symbol: String, idx: Int) -> some View {
@@ -223,7 +254,7 @@ struct LuminaTimelineView: View {
                     HStack {
                         Spacer()
                         Button("补录") {
-                            editingEvent = nil; isBackfillMode = true; showEventEditor = true
+                            isBackfillMode = true; eventEditorBox = EditorBox(item: nil)
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(Color(hex: "#D8687B"))
@@ -323,7 +354,18 @@ struct LuminaTimelineView: View {
         let p = store.themeStyle.palette
         let preset = timelinePresets.first { $0.id == ev.iconKey }
         let accent = Color(hex: ev.colorHex)
-        return Button { viewingEvent = ev } label: {
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    isBackfillMode = false
+                    eventEditorBox = EditorBox(item: ev)
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeleteEvent = ev
+                }
+            ],
+            onTap: { viewingEvent = ev }
+        ) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(spacing: 3) {
                     Text(ev.startTime).font(.system(size: 12.5, weight: .semibold).monospacedDigit()).foregroundColor(p.textSecondary)
@@ -364,9 +406,9 @@ struct LuminaTimelineView: View {
                 Spacer()
             }
             .padding(.vertical, 8)
+            .background(p.surface.opacity(0.95))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - View 1: Todo Tasks
@@ -465,7 +507,17 @@ struct LuminaTimelineView: View {
 
     private func todoCard(_ task: TodoTask) -> some View {
         let p = store.themeStyle.palette
-        return Button { viewingTodo = task } label: {
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    todoEditorBox = EditorBox(item: task)
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeleteTodo = task
+                }
+            ],
+            onTap: { viewingTodo = task }
+        ) {
             LuminaCard(cornerRadius: 18, padding: 14) {
                 HStack(alignment: .top, spacing: 12) {
                     Button {
@@ -479,6 +531,7 @@ struct LuminaTimelineView: View {
                             }
                         }.frame(width: 24, height: 24)
                     }
+                    .buttonStyle(.plain)
 
                     VStack(alignment: .leading, spacing: 7) {
                         Text(task.title)
@@ -507,7 +560,6 @@ struct LuminaTimelineView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
     }
 
     private func tagPill(_ text: String, bg: Color, fg: Color) -> some View {
@@ -520,24 +572,35 @@ struct LuminaTimelineView: View {
 
     private func eventDetailSheet(_ ev: TimelineEvent) -> some View {
         NavigationStack {
-            List {
-                HStack { Text("日期"); Spacer(); Text(ev.eventDate).monospacedDigit() }
-                HStack { Text("时间"); Spacer(); Text(ev.endTime != nil ? "\(ev.startTime) - \(ev.endTime!)" : ev.startTime).monospacedDigit() }
-                if let dur = ev.formattedDuration { HStack { Text("记录时长"); Spacer(); Text(dur.replacingOccurrences(of: "时长 ", with: "")).monospacedDigit() } }
-                HStack { Text("分类"); Spacer(); Text(ev.category) }
-                if !ev.repeatRule.isEmpty { HStack { Text("重复"); Spacer(); Text(ev.repeatRule) } }
-                if !ev.note.isEmpty { HStack { Text("备注"); Spacer(); Text(ev.note) } }
+            VStack(spacing: 0) {
+                List {
+                    HStack { Text("日期"); Spacer(); Text(ev.eventDate).monospacedDigit() }
+                    HStack { Text("时间"); Spacer(); Text(ev.endTime != nil ? "\(ev.startTime) - \(ev.endTime!)" : ev.startTime).monospacedDigit() }
+                    if let dur = ev.formattedDuration { HStack { Text("记录时长"); Spacer(); Text(dur.replacingOccurrences(of: "时长 ", with: "")).monospacedDigit() } }
+                    HStack { Text("分类"); Spacer(); Text(ev.category) }
+                    if !ev.repeatRule.isEmpty { HStack { Text("重复"); Spacer(); Text(ev.repeatRule) } }
+                    if !ev.note.isEmpty { HStack { Text("备注"); Spacer(); Text(ev.note) } }
+                }
+                DetailActionFooter(
+                    deleteTitle: "确认删除这条时间线？",
+                    deleteMessage: "删除后无法恢复，确定要继续吗？",
+                    onDelete: {
+                        viewingEvent = nil
+                        store.deleteTimelineEvent(ev.id)
+                    },
+                    onEdit: {
+                        viewingEvent = nil
+                        isBackfillMode = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                            eventEditorBox = EditorBox(item: ev)
+                        }
+                    }
+                )
+                .padding(.horizontal, 18)
+                .padding(.bottom, 14)
             }
             .navigationTitle(ev.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("删除", role: .destructive) { viewingEvent = nil; store.deleteTimelineEvent(ev.id) }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑") { viewingEvent = nil; editingEvent = ev; isBackfillMode = false; showEventEditor = true }.fontWeight(.bold)
-                }
-            }
         }
         .presentationDetents([.medium])
     }
@@ -552,15 +615,50 @@ private struct TimelineEventEditorSheet: View {
     let canStartTimer: Bool
     let onStartTimer: (String, String, String, String) -> Void
 
-    @State private var title = ""
-    @State private var date = Date()
-    @State private var startTime = LuminaFormat.currentHm()
-    @State private var endTime = ""
-    @State private var category = "个人"
-    @State private var iconKey = "coding"
-    @State private var colorHex = "#7B7AF7"
-    @State private var repeatRule = ""
-    @State private var note = ""
+    @State private var title: String
+    @State private var date: Date
+    @State private var startTime: String
+    @State private var endTime: String
+    @State private var category: String
+    @State private var iconKey: String
+    @State private var colorHex: String
+    @State private var repeatRule: String
+    @State private var note: String
+
+    init(
+        editing: TimelineEvent?,
+        defaultDate: Date,
+        isBackfill: Bool,
+        canStartTimer: Bool,
+        onStartTimer: @escaping (String, String, String, String) -> Void
+    ) {
+        self.editing = editing
+        self.defaultDate = defaultDate
+        self.isBackfill = isBackfill
+        self.canStartTimer = canStartTimer
+        self.onStartTimer = onStartTimer
+        if let e = editing {
+            _title = State(initialValue: e.title)
+            _date = State(initialValue: LuminaFormat.date(fromYmd: e.eventDate))
+            _startTime = State(initialValue: e.startTime)
+            _endTime = State(initialValue: e.endTime ?? "")
+            _category = State(initialValue: e.category)
+            _iconKey = State(initialValue: e.iconKey)
+            _colorHex = State(initialValue: e.colorHex)
+            _repeatRule = State(initialValue: e.repeatRule)
+            _note = State(initialValue: e.note)
+        } else {
+            _title = State(initialValue: "")
+            _date = State(initialValue: defaultDate)
+            _startTime = State(initialValue: LuminaFormat.currentHm())
+            _endTime = State(initialValue: "")
+            _category = State(initialValue: "个人")
+            _iconKey = State(initialValue: "coding")
+            _colorHex = State(initialValue: "#7B7AF7")
+            _repeatRule = State(initialValue: "")
+            _note = State(initialValue: "")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -632,14 +730,6 @@ private struct TimelineEventEditorSheet: View {
                     }.fontWeight(.bold)
                 }
             }
-            .onAppear {
-                date = defaultDate
-                if let e = editing {
-                    title = e.title; date = LuminaFormat.date(fromYmd: e.eventDate)
-                    startTime = e.startTime; endTime = e.endTime ?? ""; category = e.category
-                    iconKey = e.iconKey; colorHex = e.colorHex; repeatRule = e.repeatRule; note = e.note
-                }
-            }
         }
     }
 }
@@ -657,52 +747,57 @@ private struct TodoDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    HStack { Text("分类"); Spacer(); Text(latest.category) }
-                    HStack { Text("截止日期"); Spacer(); Text(latest.dueDate ?? "未设置").monospacedDigit() }
-                    if !latest.repeatLabel.isEmpty { HStack { Text("周期/提醒"); Spacer(); Text(latest.repeatLabel) } }
-                    if !latest.note.isEmpty { HStack { Text("备注"); Spacer(); Text(latest.note) } }
-                }
-                Section("子任务 (\(latest.subtasks.filter { $0.done }.count)/\(latest.subtasks.count))") {
-                    ForEach(Array(latest.subtasks.enumerated()), id: \.offset) { idx, sub in
-                        Button {
-                            var list = latest.subtasks
-                            list[idx].done.toggle()
-                            var upd = latest
-                            upd.subtasksJson = TodoTask.encodeSubtasks(list)
-                            store.saveTodoTask(upd)
-                        } label: {
-                            HStack {
-                                Image(systemName: sub.done ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(sub.done ? store.themeStyle.palette.primary : .secondary)
-                                Text(sub.title).strikethrough(sub.done).foregroundColor(sub.done ? .secondary : .primary)
+            VStack(spacing: 0) {
+                List {
+                    Section {
+                        HStack { Text("分类"); Spacer(); Text(latest.category) }
+                        HStack { Text("截止日期"); Spacer(); Text(latest.dueDate ?? "未设置").monospacedDigit() }
+                        if !latest.repeatLabel.isEmpty { HStack { Text("周期/提醒"); Spacer(); Text(latest.repeatLabel) } }
+                        if !latest.note.isEmpty { HStack { Text("备注"); Spacer(); Text(latest.note) } }
+                    }
+                    Section("子任务 (\(latest.subtasks.filter { $0.done }.count)/\(latest.subtasks.count))") {
+                        ForEach(Array(latest.subtasks.enumerated()), id: \.offset) { idx, sub in
+                            Button {
+                                var list = latest.subtasks
+                                list[idx].done.toggle()
+                                var upd = latest
+                                upd.subtasksJson = TodoTask.encodeSubtasks(list)
+                                store.saveTodoTask(upd)
+                            } label: {
+                                HStack {
+                                    Image(systemName: sub.done ? "checkmark.circle.fill" : "circle")
+                                        .foregroundColor(sub.done ? store.themeStyle.palette.primary : .secondary)
+                                    Text(sub.title).strikethrough(sub.done).foregroundColor(sub.done ? .secondary : .primary)
+                                }
+                            }
+                        }
+                        HStack {
+                            TextField("添加子任务...", text: $newSubTitle)
+                            Button("添加") {
+                                let clean = newSubTitle.trimmingCharacters(in: .whitespaces)
+                                guard !clean.isEmpty else { return }
+                                var upd = latest
+                                upd.subtasksJson = TodoTask.encodeSubtasks(latest.subtasks + [TodoSubtask(title: clean, done: false)])
+                                store.saveTodoTask(upd)
+                                newSubTitle = ""
                             }
                         }
                     }
-                    HStack {
-                        TextField("添加子任务...", text: $newSubTitle)
-                        Button("添加") {
-                            let clean = newSubTitle.trimmingCharacters(in: .whitespaces)
-                            guard !clean.isEmpty else { return }
-                            var upd = latest
-                            upd.subtasksJson = TodoTask.encodeSubtasks(latest.subtasks + [TodoSubtask(title: clean, done: false)])
-                            store.saveTodoTask(upd)
-                            newSubTitle = ""
-                        }
-                    }
                 }
+                DetailActionFooter(
+                    deleteTitle: "确认删除这条待办任务？",
+                    deleteMessage: "删除后该任务及子任务将被移除。",
+                    onDelete: {
+                        store.deleteTodoTask(latest.id)
+                        dismiss()
+                    },
+                    onEdit: onEdit
+                )
+                .padding(.horizontal, 18)
+                .padding(.bottom, 14)
             }
             .navigationTitle(latest.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("删除", role: .destructive) { store.deleteTodoTask(latest.id); dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑", action: onEdit).fontWeight(.bold)
-                }
-            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -713,13 +808,35 @@ private struct TodoTaskEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let editing: TodoTask?
 
-    @State private var title = ""
-    @State private var category = "其他"
-    @State private var hasDueDate = true
-    @State private var dueDate = Date()
-    @State private var repeatLabel = ""
-    @State private var subtasksText = ""
-    @State private var note = ""
+    @State private var title: String
+    @State private var category: String
+    @State private var hasDueDate: Bool
+    @State private var dueDate: Date
+    @State private var repeatLabel: String
+    @State private var subtasksText: String
+    @State private var note: String
+
+    init(editing: TodoTask?) {
+        self.editing = editing
+        if let e = editing {
+            _title = State(initialValue: e.title)
+            _category = State(initialValue: e.category)
+            let hasD = !(e.dueDate ?? "").isEmpty
+            _hasDueDate = State(initialValue: hasD)
+            _dueDate = State(initialValue: hasD ? LuminaFormat.date(fromYmd: e.dueDate ?? LuminaFormat.todayYmd()) : Date())
+            _repeatLabel = State(initialValue: e.repeatLabel)
+            _subtasksText = State(initialValue: e.subtasks.map { $0.title }.joined(separator: "\n"))
+            _note = State(initialValue: e.note)
+        } else {
+            _title = State(initialValue: "")
+            _category = State(initialValue: "其他")
+            _hasDueDate = State(initialValue: true)
+            _dueDate = State(initialValue: Date())
+            _repeatLabel = State(initialValue: "")
+            _subtasksText = State(initialValue: "")
+            _note = State(initialValue: "")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -770,16 +887,6 @@ private struct TodoTaskEditorSheet: View {
                         store.saveTodoTask(row)
                         dismiss()
                     }.fontWeight(.bold)
-                }
-            }
-            .onAppear {
-                if let e = editing {
-                    title = e.title; category = e.category
-                    hasDueDate = !(e.dueDate ?? "").isEmpty
-                    if let d = e.dueDate { dueDate = LuminaFormat.date(fromYmd: d) }
-                    repeatLabel = e.repeatLabel
-                    subtasksText = e.subtasks.map { $0.title }.joined(separator: "\n")
-                    note = e.note
                 }
             }
         }

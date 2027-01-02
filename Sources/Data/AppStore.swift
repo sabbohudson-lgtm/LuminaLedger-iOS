@@ -44,10 +44,13 @@ final class AppStore: ObservableObject {
     @Published var goodItemChannels: [String] = PreferencesManager.defaultGoodItemChannels
     @Published var goodItemCategories: [String] = PreferencesManager.defaultGoodItemCategories
     @Published var dailyReminder: DailyReminderConfig = DailyReminderConfig()
+    @Published var moduleReminderConfig: AppModuleReminderConfig = AppModuleReminderConfig()
     @Published var customReminders: [CustomDateReminder] = []
 
     @Published var isSyncing: Bool = false
     @Published var banner: ToastBannerItem? = nil
+    @Published var recycleBinItems: [RecycleBinEntry] = []
+    @Published var savingsMilestoneEvent: SavingsMilestoneEvent? = nil
 
     private let prefs = PreferencesManager.shared
     private let db = LocalSQLiteStore.shared
@@ -56,7 +59,7 @@ final class AppStore: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var pendingAutoSync: Bool = false
     private var pendingForceFullPull: Bool = false
-    private let currentSyncSchemaVersion: Int = 3
+    private let currentSyncSchemaVersion: Int = 5
 
     var activeLedger: LedgerBook? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -83,6 +86,7 @@ final class AppStore: ObservableObject {
         goodItemChannels = prefs.goodItemChannels
         goodItemCategories = prefs.goodItemCategories
         dailyReminder = prefs.dailyReminder
+        moduleReminderConfig = prefs.moduleReminderConfig
         customReminders = prefs.customReminders
         savedAccounts = prefs.savedAccounts
 
@@ -106,7 +110,42 @@ final class AppStore: ObservableObject {
 
     func reloadSnapshot() {
         snapshot = db.loadSnapshot(activeLedgerId: activeLedgerId)
+        recycleBinItems = db.loadRecentDeletedEntries(retentionDays: 30)
         syncAllLocalReminders()
+        pushWidgetSnapshot()
+    }
+
+    func pushWidgetSnapshot() {
+        let curYm = LuminaFormat.currentYm()
+        let monthTxs = snapshot.transactions.filter { !$0.excluded && LuminaFormat.ym(fromMs: $0.occurredAt) == curYm }
+        let exp = monthTxs.filter { $0.txType == .expense }.reduce(Int64(0)) { $0 + $1.amountCents + $1.feeCents }
+        let inc = monthTxs.filter { $0.txType == .income }.reduce(Int64(0)) { $0 + $1.amountCents }
+        let totalBudget = snapshot.budgets.first(where: { $0.yearMonth == curYm && $0.categoryId == nil })?.limitCents ?? 0
+        let remaining = totalBudget > 0 ? (totalBudget - exp) : 0
+        let ratio = totalBudget > 0 ? max(0.0, min(1.0, Double(remaining) / Double(totalBudget))) : 1.0
+
+        let nearestAnn = snapshot.anniversaries
+            .map { ($0, LunarCalendarHelper.computeCountdown(for: $0)) }
+            .filter { $0.1.daysUntil >= 0 }
+            .min { $0.1.daysUntil < $1.1.daysUntil }
+        let pendingReimburse = snapshot.transactions.filter { $0.reimbursable && !$0.isReimbursed }.count
+
+        WidgetSharedBridge.writeSnapshot(
+            WidgetSharedSnapshot(
+                ledgerName: activeLedger?.name ?? "默认账本",
+                themeStyleRaw: themeStyle.rawValue,
+                monthLabel: LuminaFormat.ymDisplay(curYm),
+                monthExpenseCents: exp,
+                monthIncomeCents: inc,
+                monthBudgetLimitCents: totalBudget,
+                budgetRemainingCents: remaining,
+                budgetRatio: ratio,
+                nearestAnniversaryTitle: nearestAnn?.0.title,
+                nearestAnniversaryDays: nearestAnn?.1.daysUntil,
+                pendingReimburseCount: pendingReimburse,
+                updatedAtMs: Date.nowMs
+            )
+        )
     }
 
     func showToast(_ message: String, isError: Bool = false, durationSec: Double = 0.9) {
@@ -326,6 +365,7 @@ final class AppStore: ObservableObject {
     func setThemeStyle(_ style: AppThemeStyle) {
         themeStyle = style
         prefs.themeStyleRaw = style.rawValue
+        pushWidgetSnapshot()
     }
 
     func setHapticEnabled(_ enabled: Bool) {
@@ -404,13 +444,12 @@ final class AppStore: ObservableObject {
             let ruleId = LuminaFormat.genId("rec")
             let baseLabel = trimmedNote.isEmpty ? catName : trimmedNote
 
-            // Split amount evenly (first period absorbs remainder if not divisible) or keep per-period?
-            // Matches Android: total amount entered is split per period when >= periods, or wait:
-            // On Android QuickAdd: entered amount is the TOTAL amount, perPeriod = total / periods (remainder on first)
-            // Wait — let's check: user says "比如今天记录的520元，但用户实际上是9月开始的，12月才开始记录，那么用户相当于已经前面还了3期了，这三期账单记录到对应月份，以及当前的记录到当前月份" -> per-period amount = amountCents!
-            // Actually let's check: on Android each installment period records perPeriodCents = tx.amountCents (each period's bill amount).
-            let perPeriodCents = tx.amountCents
+            // 分期总金额平摊：输入金额为总金额，每期还 总金额 ÷ 期数（余数分计入第 1 期，确保总和 1 分不差）
+            let totalCents = tx.amountCents
+            let basePerPeriod = max(Int64(1), totalCents / Int64(periods))
+            let remainderCents = max(Int64(0), totalCents - basePerPeriod * Int64(periods))
             var lastGeneratedMs = tx.occurredAt
+            var latestPeriodTxId: String? = nil
 
             for idx in 0..<toGenerate {
                 let totalM = (startYear * 12 + (startMonth - 1)) + idx
@@ -425,12 +464,17 @@ final class AppStore: ObservableObject {
                 let occDate = LuminaFormat.dateForYmd(year: y, month: m, day: d, hour: 10, minute: 0)
                 let occMs = occDate.ms
                 lastGeneratedMs = occMs
-                let periodNote = baseLabel.isEmpty ? "分期第\(idx + 1)/\(periods)期" : "\(baseLabel) (第\(idx + 1)/\(periods)期)"
+                let periodCents = basePerPeriod + (idx == 0 ? remainderCents : 0)
+                let periodNote = baseLabel.isEmpty
+                    ? "分期第 \(idx + 1)/\(periods) 期（总计 \(LuminaFormat.yuan(totalCents))）"
+                    : "\(baseLabel) · 分期第 \(idx + 1)/\(periods) 期（总计 \(LuminaFormat.yuan(totalCents))）"
+                let newTxId = LuminaFormat.genId("tx")
+                if idx == toGenerate - 1 { latestPeriodTxId = newTxId }
                 let partTx = LedgerTransaction(
-                    id: LuminaFormat.genId("tx"),
+                    id: newTxId,
                     ledgerId: lid,
                     type: tx.type,
-                    amountCents: perPeriodCents,
+                    amountCents: periodCents,
                     feeCents: idx == 0 ? tx.feeCents : 0,
                     categoryId: tx.categoryId,
                     accountId: tx.accountId,
@@ -438,7 +482,7 @@ final class AppStore: ObservableObject {
                     occurredAt: occMs,
                     note: periodNote,
                     recurringRuleId: ruleId,
-                    isReimbursable: tx.isReimbursable,
+                    isReimbursable: idx == toGenerate - 1 ? tx.isReimbursable : 0,
                     excludeFromStats: tx.excludeFromStats,
                     createdBy: currentUser?.id,
                     updatedBy: currentUser?.id,
@@ -460,12 +504,15 @@ final class AppStore: ObservableObject {
             )
             let nextRunMs = LuminaFormat.dateForYmd(year: nextY, month: nextM, day: nextD, hour: 9, minute: 0).ms
 
+            let ruleNote = trimmedNote.isEmpty
+                ? "总额 \(LuminaFormat.yuan(totalCents)) · 始于 \(String(format: "%04d-%02d", startYear, startMonth))"
+                : "总额 \(LuminaFormat.yuan(totalCents)) · 始于 \(String(format: "%04d-%02d", startYear, startMonth)) · \(trimmedNote)"
             let rule = RecurringBill(
                 id: ruleId,
                 ledgerId: lid,
                 title: "\(baseLabel)（\(periods)期分期）",
                 type: tx.type,
-                amountCents: perPeriodCents,
+                amountCents: basePerPeriod,
                 categoryId: tx.categoryId,
                 accountId: tx.accountId,
                 targetAccountId: nil,
@@ -480,7 +527,7 @@ final class AppStore: ObservableObject {
                 completedInstallments: toGenerate,
                 autoPost: 1,
                 isActive: toGenerate >= periods ? 0 : 1,
-                note: trimmedNote,
+                note: ruleNote,
                 createdBy: currentUser?.id,
                 createdAt: now,
                 updatedAt: now,
@@ -490,10 +537,11 @@ final class AppStore: ObservableObject {
 
             if tx.reimbursable && autoReimburseMemoEnabled {
                 createReimburseMemoIfNeeded(
-                    amountCents: perPeriodCents,
+                    amountCents: basePerPeriod,
                     categoryName: catName,
-                    note: "\(baseLabel)（\(periods)期分期，已入账\(toGenerate)期）",
-                    occurredAt: lastGeneratedMs
+                    note: "\(baseLabel)（\(periods)期分期，每期 \(LuminaFormat.yuan(basePerPeriod))）",
+                    occurredAt: lastGeneratedMs,
+                    linkedTxId: latestPeriodTxId
                 )
             }
 
@@ -539,7 +587,8 @@ final class AppStore: ObservableObject {
                 amountCents: finalTx.amountCents,
                 categoryName: catName,
                 note: finalTx.note,
-                occurredAt: finalTx.occurredAt
+                occurredAt: finalTx.occurredAt,
+                linkedTxId: finalTx.id
             )
         }
 
@@ -556,7 +605,7 @@ final class AppStore: ObservableObject {
         triggerBackgroundSync()
     }
 
-    private func createReimburseMemoIfNeeded(amountCents: Int64, categoryName: String, note: String, occurredAt: Int64) {
+    private func createReimburseMemoIfNeeded(amountCents: Int64, categoryName: String, note: String, occurredAt: Int64, linkedTxId: String?) {
         guard let uid = currentUser?.id else { return }
         let now = Date.nowMs
         let dateStr = LuminaFormat.dotDateHour(fromMs: occurredAt)
@@ -577,11 +626,114 @@ final class AppStore: ObservableObject {
             colorHex: "#FFF8EC",
             isPinned: 0,
             reminderAt: nil,
+            linkedTxId: linkedTxId,
             createdAt: now,
             updatedAt: now,
             deletedAt: nil
         )
         db.upsert(table: .memos, id: memo.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: memo)
+    }
+
+    /// 首页/账单详情确认「已报销」：支持「仅改状态」或「已报销并设为不入账（回滚账户余额）」
+    func markTransactionReimbursed(_ txId: String, excludeFromStats: Bool = false) {
+        guard var tx = snapshot.transactions.first(where: { $0.id == txId }), !tx.isReimbursed else { return }
+        let prev = tx
+        let now = Date.nowMs
+        tx.isReimbursable = 2
+        if excludeFromStats {
+            tx.excludeFromStats = 1
+        }
+        tx.updatedAt = now
+        tx.updatedBy = currentUser?.id
+        if excludeFromStats && !prev.excluded {
+            db.saveTransactionWithBalance(tx, previous: prev)
+        } else {
+            db.upsert(table: .transactions, id: tx.id, scopeId: tx.ledgerId, updatedAt: now, deletedAt: nil, value: tx)
+        }
+
+        let amountStr = LuminaFormat.yuan(tx.amountCents)
+        if var memo = snapshot.memos.first(where: { $0.linkedTxId == txId })
+            ?? snapshot.memos.first(where: { $0.tag == "待报销" && ($0.title.contains(amountStr) || $0.content.contains(amountStr)) }) {
+            memo.tag = "已报销"
+            memo.colorHex = "#EAF7F1"
+            memo.linkedTxId = txId
+            if memo.title.hasPrefix("待报销") {
+                memo.title = "已报销" + String(memo.title.dropFirst(3))
+            }
+            let suffix = excludeFromStats ? " · 已设为不入账" : ""
+            let stamp = "报销状态：已完成报销（\(LuminaFormat.dotDateHour(fromMs: now))\(suffix)）"
+            if !memo.content.contains("已完成报销") {
+                memo.content = memo.content.isEmpty ? stamp : "\(memo.content)\n\(stamp)"
+            }
+            memo.updatedAt = now
+            db.upsert(table: .memos, id: memo.id, scopeId: memo.userId, updatedAt: now, deletedAt: nil, value: memo)
+        }
+        reloadSnapshot()
+        let msg = excludeFromStats ? "已确认报销并设为不入账，对应备忘已归入「已报销」" : "已确认报销，对应备忘已归入「已报销」"
+        showToast(msg, durationSec: 1.3)
+        triggerBackgroundSync()
+    }
+
+    /// 备忘录详情确认「已报销」：支持「仅改状态」或「已报销并设为不入账（回滚关联账单余额）」
+    func markMemoReimbursed(_ memoId: String, excludeFromStats: Bool = false) {
+        guard var memo = snapshot.memos.first(where: { $0.id == memoId }) else { return }
+        let now = Date.nowMs
+        memo.tag = "已报销"
+        memo.colorHex = "#EAF7F1"
+        if memo.title.hasPrefix("待报销") {
+            memo.title = "已报销" + String(memo.title.dropFirst(3))
+        }
+        let suffix = excludeFromStats ? " · 已设为不入账" : ""
+        let stamp = "报销状态：已完成报销（\(LuminaFormat.dotDateHour(fromMs: now))\(suffix)）"
+        if !memo.content.contains("已完成报销") {
+            memo.content = memo.content.isEmpty ? stamp : "\(memo.content)\n\(stamp)"
+        }
+        memo.updatedAt = now
+        db.upsert(table: .memos, id: memo.id, scopeId: memo.userId, updatedAt: now, deletedAt: nil, value: memo)
+
+        let matchedTx: LedgerTransaction? = {
+            if let tid = memo.linkedTxId, let t = snapshot.transactions.first(where: { $0.id == tid }) { return t }
+            return snapshot.transactions.first(where: { tx in
+                tx.reimbursable && (memo.title.contains(LuminaFormat.yuan(tx.amountCents)) || memo.content.contains(LuminaFormat.yuan(tx.amountCents)))
+            })
+        }()
+        if var tx = matchedTx, !tx.isReimbursed {
+            let prev = tx
+            tx.isReimbursable = 2
+            if excludeFromStats {
+                tx.excludeFromStats = 1
+            }
+            tx.updatedAt = now
+            tx.updatedBy = currentUser?.id
+            if excludeFromStats && !prev.excluded {
+                db.saveTransactionWithBalance(tx, previous: prev)
+            } else {
+                db.upsert(table: .transactions, id: tx.id, scopeId: tx.ledgerId, updatedAt: now, deletedAt: nil, value: tx)
+            }
+        }
+        reloadSnapshot()
+        let msg = excludeFromStats ? "已确认报销并设为不入账" : "已完成报销并归类至「已报销」"
+        showToast(msg, durationSec: 1.3)
+        triggerBackgroundSync()
+    }
+
+    func refreshRecycleBin() {
+        recycleBinItems = db.loadRecentDeletedEntries(retentionDays: 30)
+    }
+
+    func restoreRecycleItem(_ entry: RecycleBinEntry) {
+        let ok = db.restoreDeletedEntry(kind: entry.kind, id: entry.id, userId: currentUser?.id)
+        if ok {
+            reloadSnapshot()
+            showToast("已恢复「\(String(entry.title.prefix(14)))」", durationSec: 1.1)
+            triggerBackgroundSync()
+        } else {
+            showToast("恢复失败，记录可能已不存在", isError: true, durationSec: 1.4)
+        }
+    }
+
+    func clearSavingsMilestone() {
+        savingsMilestoneEvent = nil
     }
 
     func deleteTransaction(_ id: String) {
@@ -983,8 +1135,14 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !rec.id.isEmpty
         let prev = isEdit ? snapshot.savingsRecords.first(where: { $0.id == rec.id }) : nil
-        let planLedgerId = snapshot.savingsPlans.first(where: { $0.id == rec.planId })?.ledgerId.nilIfBlank
+        let targetPlan = snapshot.savingsPlans.first(where: { $0.id == rec.planId })
+        let planLedgerId = targetPlan?.ledgerId.nilIfBlank
         let targetLedgerId = prev?.ledgerId.nilIfBlank ?? planLedgerId ?? activeLedgerId
+
+        let beforeCents: Int64 = snapshot.savingsRecords
+            .filter { $0.planId == rec.planId }
+            .reduce(Int64(0)) { $0 + ($1.type == "DEPOSIT" ? $1.amountCents : -$1.amountCents) }
+
         let row = SavingsRecord(
             id: isEdit ? rec.id : LuminaFormat.genId("svr"),
             planId: rec.planId,
@@ -1002,6 +1160,21 @@ final class AppStore: ObservableObject {
         )
         db.upsert(table: .savingsRecords, id: row.id, scopeId: row.ledgerId, updatedAt: now, deletedAt: nil, value: row)
         reloadSnapshot()
+
+        // 达成 50% / 100% 里程碑庆祝彩屑与微震动
+        if row.type == "DEPOSIT", let plan = targetPlan, plan.targetCents > 0 {
+            let afterCents: Int64 = snapshot.savingsRecords
+                .filter { $0.planId == rec.planId }
+                .reduce(Int64(0)) { $0 + ($1.type == "DEPOSIT" ? $1.amountCents : -$1.amountCents) }
+            let beforePct = Double(beforeCents) / Double(plan.targetCents)
+            let afterPct = Double(afterCents) / Double(plan.targetCents)
+            if beforePct < 1.0 && afterPct >= 1.0 {
+                savingsMilestoneEvent = SavingsMilestoneEvent(planName: plan.name, milestonePercent: 100)
+            } else if beforePct < 0.5 && afterPct >= 0.5 {
+                savingsMilestoneEvent = SavingsMilestoneEvent(planName: plan.name, milestonePercent: 50)
+            }
+        }
+
         showToast(row.type == "DEPOSIT" ? "已存入一笔" : "已取出一笔", durationSec: 0.7)
         triggerBackgroundSync()
     }
@@ -1044,6 +1217,8 @@ final class AppStore: ObservableObject {
             colorHex: item.colorHex,
             note: item.note.trimmingCharacters(in: .whitespaces),
             reminderAt: item.reminderAt,
+            remindDaysBefore: item.remindDaysBefore,
+            remindHoursBefore: item.remindHoursBefore,
             createdAt: prev?.createdAt ?? now,
             updatedAt: now,
             deletedAt: nil
@@ -1080,6 +1255,7 @@ final class AppStore: ObservableObject {
             colorHex: item.colorHex,
             isPinned: item.isPinned,
             reminderAt: item.reminderAt,
+            linkedTxId: item.linkedTxId ?? prev?.linkedTxId,
             createdAt: prev?.createdAt ?? now,
             updatedAt: now,
             deletedAt: nil
@@ -1140,6 +1316,59 @@ final class AppStore: ObservableObject {
         db.upsert(table: .expiryItems, id: target.id, scopeId: target.userId, updatedAt: now, deletedAt: now, value: target)
         reloadSnapshot()
         showToast("已删除该记录")
+        triggerBackgroundSync()
+    }
+
+    /// 会员/商品一键续费一周期，可选同步记一笔支出账单
+    func renewExpiryItem(
+        _ item: ExpiryItem,
+        newStartDate: String,
+        newExpireDate: String,
+        priceCents: Int64,
+        alsoRecordBill: Bool,
+        billAccountId: String?,
+        billCategoryId: String?
+    ) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        var updated = item
+        updated.startDate = newStartDate
+        updated.expireDate = newExpireDate
+        updated.priceCents = max(0, priceCents)
+        updated.updatedAt = now
+        db.upsert(table: .expiryItems, id: updated.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: updated)
+
+        if alsoRecordBill && priceCents > 0 {
+            let accId = billAccountId?.nilIfBlank ?? snapshot.accounts.first?.id ?? ""
+            let catId = billCategoryId?.nilIfBlank
+                ?? snapshot.categories.first(where: { $0.enabled && $0.kind == "EXPENSE" && ($0.name.contains("娱乐") || $0.name.contains("购物") || $0.name.contains("日用")) })?.id
+                ?? snapshot.categories.first(where: { $0.enabled && $0.kind == "EXPENSE" })?.id
+            if !accId.isEmpty {
+                let tx = LedgerTransaction(
+                    id: LuminaFormat.genId("tx"),
+                    ledgerId: activeLedgerId,
+                    type: "EXPENSE",
+                    amountCents: priceCents,
+                    feeCents: 0,
+                    categoryId: catId,
+                    accountId: accId,
+                    targetAccountId: nil,
+                    occurredAt: now,
+                    note: "续费：\(item.name)（至 \(newExpireDate.replacingOccurrences(of: "-", with: "."))）",
+                    createdBy: uid,
+                    updatedBy: uid,
+                    createdAt: now,
+                    updatedAt: now,
+                    deletedAt: nil
+                )
+                db.saveTransactionWithBalance(tx, previous: nil)
+            }
+        }
+        reloadSnapshot()
+        let msg = (alsoRecordBill && priceCents > 0)
+            ? "已续费至 \(newExpireDate.replacingOccurrences(of: "-", with: ".")) 并记账"
+            : "已顺延到期日至 \(newExpireDate.replacingOccurrences(of: "-", with: "."))"
+        showToast(msg, durationSec: 1.2)
         triggerBackgroundSync()
     }
 
@@ -1246,6 +1475,7 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !item.id.isEmpty
         let prev = isEdit ? snapshot.goodItems.first(where: { $0.id == item.id }) : nil
+        let resolvedLastPurchase = item.lastPurchasedAt?.nilIfBlank ?? prev?.lastPurchasedAt?.nilIfBlank ?? LuminaFormat.todayYmd()
         let row = GoodItem(
             id: isEdit ? item.id : LuminaFormat.genId("good"),
             userId: uid,
@@ -1258,6 +1488,8 @@ final class AppStore: ObservableObject {
             quantity: max(1, item.quantity),
             rating: min(5, max(1, item.rating)),
             note: item.note.trimmingCharacters(in: .whitespaces),
+            lastPurchasedAt: resolvedLastPurchase,
+            repurchaseCount: max(0, item.repurchaseCount),
             createdAt: prev?.createdAt ?? now,
             updatedAt: now,
             deletedAt: nil
@@ -1265,6 +1497,54 @@ final class AppStore: ObservableObject {
         db.upsert(table: .goodItems, id: row.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: row)
         reloadSnapshot()
         showToast(isEdit ? "好物已更新" : "已添加至好物清单", durationSec: 0.7)
+        triggerBackgroundSync()
+    }
+
+    /// 好物复购 +1（更新上次购买日期为今天、复购次数 +1、数量 +1，可选同步记账）
+    func repurchaseGoodItem(
+        _ item: GoodItem,
+        alsoRecordBill: Bool,
+        billAccountId: String?,
+        billCategoryId: String?
+    ) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        var updated = item
+        updated.lastPurchasedAt = LuminaFormat.todayYmd()
+        updated.repurchaseCount = max(0, item.repurchaseCount) + 1
+        updated.quantity = max(1, item.quantity) + 1
+        updated.updatedAt = now
+        db.upsert(table: .goodItems, id: updated.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: updated)
+
+        if alsoRecordBill && item.priceCents > 0 {
+            let accId = billAccountId?.nilIfBlank ?? snapshot.accounts.first?.id ?? ""
+            let catId = billCategoryId?.nilIfBlank
+                ?? snapshot.categories.first(where: { $0.enabled && $0.kind == "EXPENSE" && ($0.name.contains("购物") || $0.name.contains("日用")) })?.id
+                ?? snapshot.categories.first(where: { $0.enabled && $0.kind == "EXPENSE" })?.id
+            if !accId.isEmpty {
+                let tx = LedgerTransaction(
+                    id: LuminaFormat.genId("tx"),
+                    ledgerId: activeLedgerId,
+                    type: "EXPENSE",
+                    amountCents: item.priceCents,
+                    feeCents: 0,
+                    categoryId: catId,
+                    accountId: accId,
+                    targetAccountId: nil,
+                    occurredAt: now,
+                    note: "复购好物：\(item.name)",
+                    createdBy: uid,
+                    updatedBy: uid,
+                    createdAt: now,
+                    updatedAt: now,
+                    deletedAt: nil
+                )
+                db.saveTransactionWithBalance(tx, previous: nil)
+            }
+        }
+        reloadSnapshot()
+        let nextCnt = updated.repurchaseCount
+        showToast((alsoRecordBill && item.priceCents > 0) ? "已复购第 \(nextCnt) 次并记账" : "已记录复购（累计 \(nextCnt) 次）", durationSec: 1.1)
         triggerBackgroundSync()
     }
 
@@ -1530,61 +1810,243 @@ final class AppStore: ObservableObject {
         showToast("2 秒后将弹出测试通知")
     }
 
+    func updateModuleReminderConfig(_ cfg: AppModuleReminderConfig) {
+        moduleReminderConfig = cfg
+        prefs.moduleReminderConfig = cfg
+        syncAllLocalReminders()
+        showToast("全模块提醒设置已保存")
+    }
+
     func syncAllLocalReminders() {
         let center = UNUserNotificationCenter.current()
         let nowMs = Date.nowMs
-        let anns = snapshot.anniversaries
-        let memos = snapshot.memos
+        let snap = snapshot
         let customs = customReminders
+        let modCfg = moduleReminderConfig
 
-        let hasAnyFuture =
-            anns.contains { ($0.reminderAt ?? 0) > nowMs } ||
-            memos.contains { ($0.reminderAt ?? 0) > nowMs } ||
-            customs.contains { $0.enabled && $0.triggerAtMillis > nowMs }
-
-        if hasAnyFuture {
-            center.getNotificationSettings { settings in
-                if settings.authorizationStatus == .notDetermined {
-                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                        if granted {
-                            Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
-                        }
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined {
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    if granted {
+                        Self.scheduleAllReminders(snapshot: snap, customs: customs, modCfg: modCfg, nowMs: nowMs)
                     }
-                } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
-                    Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
                 }
+            } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                Self.scheduleAllReminders(snapshot: snap, customs: customs, modCfg: modCfg, nowMs: nowMs)
             }
-        } else {
-            Self.scheduleAllReminders(anns: anns, memos: memos, customs: customs, nowMs: nowMs)
         }
     }
 
     nonisolated private static func scheduleAllReminders(
-        anns: [AnniversaryItem],
-        memos: [MemoItem],
+        snapshot: LedgerSnapshot,
         customs: [CustomDateReminder],
+        modCfg: AppModuleReminderConfig,
         nowMs: Int64
     ) {
         let center = UNUserNotificationCenter.current()
-        for ann in anns {
-            let reqId = "ann_\(ann.id)"
-            center.removePendingNotificationRequests(withIdentifiers: [reqId])
-            if let rem = ann.reminderAt, rem > nowMs {
-                scheduleOneShotNotification(id: reqId, title: "纪念日提醒 · \(ann.title)", body: ann.note.isEmpty ? "重要日子即将到来" : ann.note, atMs: rem)
+        let nowDate = Date(ms: nowMs)
+        let cal = Calendar.current
+
+        // Clear all previously scheduled managed notifications (except daily_ledger_reminder)
+        center.getPendingNotificationRequests { pending in
+            let managedIds = pending
+                .map { $0.identifier }
+                .filter { $0 != "daily_ledger_reminder" && !$0.hasPrefix("test_notif_") }
+            if !managedIds.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: managedIds)
             }
-        }
-        for memo in memos {
-            let reqId = "memo_\(memo.id)"
-            center.removePendingNotificationRequests(withIdentifiers: [reqId])
-            if let rem = memo.reminderAt, rem > nowMs {
-                scheduleOneShotNotification(id: reqId, title: "备忘录提醒 · \(memo.title.isEmpty ? memo.tag : memo.title)", body: memo.content.isEmpty ? "记得查看这条备忘录" : memo.content, atMs: rem)
+
+            // 1. 纪念日精准提前提醒（支持提前 X 天 X 小时 + 每年顺延）
+            for ann in snapshot.anniversaries {
+                guard let rawRem = ann.reminderAt else { continue }
+                let trigMs: Int64
+                if rawRem <= nowMs && ann.repeatYearly == 1 {
+                    let leadSec = TimeInterval(ann.remindDaysBefore * 86400 + ann.remindHoursBefore * 3600)
+                    let baseDt = Date(ms: rawRem).addingTimeInterval(leadSec)
+                    let bc = cal.dateComponents([.hour, .minute], from: baseDt)
+                    trigMs = LunarCalendarHelper.computeReminderTriggerMs(
+                        isLunar: ann.isLunar == 1,
+                        year: ann.year,
+                        month: ann.month,
+                        day: ann.day,
+                        isLeap: ann.isLeapMonth == 1,
+                        repeatYearly: true,
+                        daysBefore: ann.remindDaysBefore,
+                        hoursBefore: ann.remindHoursBefore,
+                        baseHour: bc.hour ?? 9,
+                        baseMinute: bc.minute ?? 0,
+                        now: nowDate
+                    )
+                } else {
+                    trigMs = rawRem
+                }
+                if trigMs > nowMs {
+                    let leadTxt = LunarCalendarHelper.formatAdvanceLabel(days: ann.remindDaysBefore, hours: ann.remindHoursBefore)
+                    let body = ann.note.isEmpty ? "「\(ann.title)」即将到来（\(leadTxt)），提前准备一份心意吧 ✨" : ann.note
+                    scheduleOneShotNotification(id: "ann_\(ann.id)", title: "Heynote · 重要日子将至", body: body, atMs: trigMs)
+                }
             }
-        }
-        for crm in customs {
-            let reqId = "custom_\(crm.id)"
-            center.removePendingNotificationRequests(withIdentifiers: [reqId])
-            if crm.enabled && crm.triggerAtMillis > nowMs {
-                scheduleOneShotNotification(id: reqId, title: "提醒 · \(crm.title)", body: crm.note.isEmpty ? "您设置的自定义日期提醒到点了" : crm.note, atMs: crm.triggerAtMillis)
+
+            // 2. 备忘录精准提醒
+            for memo in snapshot.memos {
+                if let rem = memo.reminderAt, rem > nowMs {
+                    let label = memo.title.isEmpty ? memo.tag : memo.title
+                    let body = memo.content.isEmpty ? "别忘了查看「\(label)」" : "别忘了「\(label)」：\(String(memo.content.prefix(70)))"
+                    scheduleOneShotNotification(id: "memo_\(memo.id)", title: "Heynote · 备忘小纸条", body: body, atMs: rem)
+                }
+            }
+
+            // 3. 自定义日期提醒
+            for crm in customs where crm.enabled && crm.triggerAtMillis > nowMs {
+                let body = crm.note.isEmpty ? "「\(crm.title)」设定的提醒时间到了~" : "「\(crm.title)」\(crm.note)"
+                scheduleOneShotNotification(id: "custom_\(crm.id)", title: "Heynote · 日程提醒", body: body, atMs: crm.triggerAtMillis)
+            }
+
+            // 4. 周期账单与分期还款提醒
+            if modCfg.recurringBillEnabled {
+                let leadDays = min(7, max(0, modCfg.recurringDaysBefore))
+                for bill in snapshot.recurringBills.filter({ $0.isActive == 1 && !$0.isCompletedInstallment && !$0.isExpiredByEndDate }).prefix(10) {
+                    let dueDay = cal.startOfDay(for: Date(ms: bill.nextRunAt))
+                    if let remDay = cal.date(byAdding: .day, value: -leadDays, to: dueDay) {
+                        var comps = cal.dateComponents([.year, .month, .day], from: remDay)
+                        comps.hour = 9; comps.minute = 30
+                        if let trig = cal.date(from: comps), trig.ms > nowMs {
+                            let whenTxt = leadDays == 0 ? "今天" : (leadDays == 1 ? "明天" : "\(leadDays) 天后")
+                            let kind = bill.isInstallment ? "分期还款" : "周期账单"
+                            let body = "「\(bill.title)」\(LuminaFormat.yuan(bill.amountCents)) 将于\(whenTxt)入账，记得确认账户余额哦"
+                            scheduleOneShotNotification(id: "mod_rec_\(bill.id)", title: "Heynote · \(kind)即将到期", body: body, atMs: trig.ms)
+                        }
+                    }
+                }
+            }
+
+            // 5. 待报销每周提醒（每周五 15:00）
+            if modCfg.reimburseWeeklyEnabled {
+                let pending = snapshot.transactions.filter { $0.reimbursable }
+                if !pending.isEmpty {
+                    let total = pending.reduce(Int64(0)) { $0 + $1.amountCents }
+                    let content = UNMutableNotificationContent()
+                    content.title = "Heynote · 还有 \(pending.count) 笔待报销"
+                    content.body = "累计 \(LuminaFormat.yuan(total)) 等待报销，趁周末前提交单据早点回血吧"
+                    content.sound = .default
+                    var dc = DateComponents()
+                    dc.weekday = 6 // Friday (1=Sun..7=Sat)
+                    dc.hour = 15; dc.minute = 0
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: dc, repeats: true)
+                    center.add(UNNotificationRequest(identifier: "mod_reimburse_weekly", content: content, trigger: trigger))
+                }
+            }
+
+            // 6. 会员与商品保质期到期提醒
+            if modCfg.expiryEnabled {
+                let leadDays = min(30, max(1, modCfg.expiryDaysBefore))
+                for ex in snapshot.expiryItems.prefix(12) {
+                    let expDay = LuminaFormat.date(fromYmd: ex.expireDate)
+                    if let remDay = cal.date(byAdding: .day, value: -leadDays, to: expDay) {
+                        var comps = cal.dateComponents([.year, .month, .day], from: remDay)
+                        comps.hour = 10; comps.minute = 0
+                        if let trig = cal.date(from: comps), trig.ms > nowMs {
+                            let isProd = ex.itemType == "PRODUCT"
+                            let title = isProd ? "Heynote · 商品保质期提醒" : "Heynote · 会员即将到期"
+                            let body = isProd
+                                ? "「\(ex.name)」还有 \(leadDays) 天过保质期（\(ex.expireDate)），记得尽快使用哦"
+                                : "「\(ex.name)」还有 \(leadDays) 天到期（\(ex.expireDate)），记得决定是否续费或关闭自动扣费"
+                            scheduleOneShotNotification(id: "mod_exp_\(ex.id)", title: title, body: body, atMs: trig.ms)
+                        }
+                    }
+                }
+            }
+
+            // 7. 存钱计划每周打卡（每周日 20:00）
+            if modCfg.savingsWeeklyEnabled, let plan = snapshot.savingsPlans.first {
+                let saved = snapshot.savingsRecords.filter { $0.planId == plan.id }
+                    .reduce(Int64(0)) { $0 + ($1.type == "DEPOSIT" ? $1.amountCents : -$1.amountCents) }
+                let gap = max(Int64(0), plan.targetCents - saved)
+                let content = UNMutableNotificationContent()
+                content.title = "Heynote · 存钱小目标打卡"
+                content.body = gap > 0
+                    ? "距离「\(plan.name)」还差 \(LuminaFormat.yuan(gap))，今天顺手存一笔，离小目标更近一步"
+                    : "「\(plan.name)」已存 \(LuminaFormat.yuan(saved))，周末顺手打卡存一笔吧"
+                content.sound = .default
+                var dc = DateComponents()
+                dc.weekday = 1 // Sunday
+                dc.hour = 20; dc.minute = 0
+                let trigger = UNCalendarNotificationTrigger(dateMatching: dc, repeats: true)
+                center.add(UNNotificationRequest(identifier: "mod_savings_weekly", content: content, trigger: trigger))
+            }
+
+            // 8. 时间线日程（提前 15 分钟） & 待办晚间复盘（20:30）
+            if modCfg.timelineTodoEnabled {
+                let todayYmd = LuminaFormat.todayYmd()
+                for ev in snapshot.timelineEvents.filter({ $0.eventDate >= todayYmd }).prefix(8) {
+                    let parts = ev.startTime.split(separator: ":").compactMap { Int($0) }
+                    if parts.count >= 2 {
+                        let d = LuminaFormat.date(fromYmd: ev.eventDate)
+                        var comps = cal.dateComponents([.year, .month, .day], from: d)
+                        comps.hour = parts[0]; comps.minute = parts[1]
+                        if let startDt = cal.date(from: comps) {
+                            let trigMs = startDt.addingTimeInterval(-15 * 60).ms
+                            if trigMs > nowMs {
+                                scheduleOneShotNotification(
+                                    id: "mod_tl_\(ev.id)",
+                                    title: "Heynote · 日程即将开始",
+                                    body: "15 分钟后：「\(ev.title)」（\(ev.startTime)），准备好切换状态吧",
+                                    atMs: trigMs
+                                )
+                            }
+                        }
+                    }
+                }
+                let pendingTodos = snapshot.todoTasks.filter { !$0.completed }
+                if !pendingTodos.isEmpty {
+                    let content = UNMutableNotificationContent()
+                    content.title = "Heynote · 今日待办轻复盘"
+                    content.body = "还有 \(pendingTodos.count) 项待办等待完成，睡前收尾一下更有成就感 ✓"
+                    content.sound = .default
+                    var dc = DateComponents()
+                    dc.hour = 20; dc.minute = 30
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: dc, repeats: true)
+                    center.add(UNNotificationRequest(identifier: "mod_todo_evening", content: content, trigger: trigger))
+                }
+            }
+
+            // 9. 资产陪伴周年提醒
+            if modCfg.assetAnniversaryEnabled {
+                let curYear = cal.component(.year, from: nowDate)
+                for oa in snapshot.ownedAssets.filter({ $0.status == "IN_USE" }).prefix(6) {
+                    let pDate = LuminaFormat.date(fromYmd: oa.purchaseDate)
+                    var comps = cal.dateComponents([.month, .day], from: pDate)
+                    let pYear = cal.component(.year, from: pDate)
+                    comps.year = curYear; comps.hour = 10; comps.minute = 0
+                    var target = cal.date(from: comps)
+                    if let t = target, t <= nowDate {
+                        comps.year = curYear + 1
+                        target = cal.date(from: comps)
+                    }
+                    if let t = target {
+                        let yrs = max(1, (comps.year ?? curYear) - pYear)
+                        let daily = String(format: "%.2f", oa.dailyYuan)
+                        scheduleOneShotNotification(
+                            id: "mod_asset_\(oa.id)",
+                            title: "Heynote · 物品陪伴纪念日",
+                            body: "「\(oa.name)」即将陪伴你满 \(yrs) 年，日均成本仅 ¥\(daily)，超值回本！",
+                            atMs: t.ms
+                        )
+                    }
+                }
+            }
+
+            // 10. 好物清单每月 1 日补货巡检提醒
+            if modCfg.goodItemRestockEnabled && !snapshot.goodItems.isEmpty {
+                let sample = snapshot.goodItems.first(where: { $0.rating >= 5 })?.name ?? snapshot.goodItems[0].name
+                let content = UNMutableNotificationContent()
+                content.title = "Heynote · 好物补货小清单"
+                content.body = "你收藏的 \(snapshot.goodItems.count) 件好物（如「\(sample)」）快用完了吗？趁有优惠可以安心回购~"
+                content.sound = .default
+                var dc = DateComponents()
+                dc.day = 1; dc.hour = 11; dc.minute = 0
+                let trigger = UNCalendarNotificationTrigger(dateMatching: dc, repeats: true)
+                center.add(UNNotificationRequest(identifier: "mod_good_restock", content: content, trigger: trigger))
             }
         }
     }

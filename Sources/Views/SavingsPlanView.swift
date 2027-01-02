@@ -2,8 +2,10 @@ import SwiftUI
 
 struct SavingsPlanView: View {
     @EnvironmentObject var store: AppStore
-    @State private var showPlanEditor = false
-    @State private var editingPlan: SavingsPlan? = nil
+    @State private var planEditorBox: EditorBox<SavingsPlan>? = nil
+    @State private var pendingDeletePlan: SavingsPlan? = nil
+    @State private var pushedPlan: SavingsPlan? = nil
+    @State private var pushDetail = false
     @State private var showLocMgr = false
     @State private var newLoc = ""
 
@@ -67,52 +69,7 @@ struct SavingsPlanView: View {
                         }
                     } else {
                         ForEach(Array(plans.enumerated()), id: \.element.id) { idx, plan in
-                            let recs = store.snapshot.savingsRecords.filter { $0.planId == plan.id }
-                            let saved = recs.reduce(Int64(0)) { $0 + ($1.type == "DEPOSIT" ? $1.amountCents : -$1.amountCents) }
-                            let planPct = plan.targetCents > 0 ? min(100, max(0, Int((Double(saved) / Double(plan.targetCents) * 100.0).rounded()))) : 0
-                            let accent = Color(hex: plan.colorHex.isEmpty ? palettes[idx % palettes.count] : plan.colorHex)
-
-                            NavigationLink { SavingsPlanDetailView(plan: plan) } label: {
-                                LuminaCard(cornerRadius: 20, padding: 16) {
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        HStack {
-                                            CategoryIconBadge(iconKey: "savings", color: accent, size: 38)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(plan.name).font(.system(size: 16, weight: .bold)).foregroundColor(p.textPrimary)
-                                                Text("\(plan.defaultLocation) · \(recs.count) 笔记录")
-                                                    .font(.system(size: 11.5)).foregroundColor(p.textMuted)
-                                            }
-                                            Spacer()
-                                            Text("\(planPct)%")
-                                                .font(.system(size: 13.5, weight: .bold).monospacedDigit())
-                                                .foregroundColor(accent)
-                                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                                .background(accent.opacity(0.14))
-                                                .clipShape(Capsule())
-                                        }
-                                        HStack(alignment: .firstTextBaseline) {
-                                            Text(LuminaFormat.yuan(saved, hidden: store.hideAmounts))
-                                                .font(.system(size: 18, weight: .bold).monospacedDigit()).foregroundColor(p.textPrimary)
-                                            Text("/ \(LuminaFormat.yuan(plan.targetCents, hidden: store.hideAmounts))")
-                                                .font(.system(size: 12).monospacedDigit()).foregroundColor(p.textMuted)
-                                            Spacer()
-                                            Text("差 \(LuminaFormat.yuanCompact(max(0, plan.targetCents - saved), hidden: store.hideAmounts))")
-                                                .font(.system(size: 12).monospacedDigit()).foregroundColor(p.textSecondary)
-                                        }
-                                        GeometryReader { geo in
-                                            ZStack(alignment: .leading) {
-                                                Capsule().fill(p.surfaceElevated)
-                                                Capsule().fill(accent).frame(width: geo.size.width * CGFloat(planPct) / 100.0)
-                                            }
-                                        }.frame(height: 6)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button { editingPlan = plan; showPlanEditor = true } label: { Label("编辑计划", systemImage: "pencil") }
-                                Button(role: .destructive) { store.deleteSavingsPlan(plan.id) } label: { Label("删除计划", systemImage: "trash") }
-                            }
+                            planRowCard(plan, idx: idx)
                         }
                     }
                 }
@@ -125,11 +82,86 @@ struct SavingsPlanView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("存钱位置") { showLocMgr = true }
-                Button { editingPlan = nil; showPlanEditor = true } label: { Image(systemName: "plus") }
+                Button { planEditorBox = EditorBox(item: nil) } label: { Image(systemName: "plus") }
             }
         }
-        .sheet(isPresented: $showPlanEditor) { SavingsPlanEditorSheet(editing: editingPlan) }
+        .navigationDestination(isPresented: $pushDetail) {
+            if let plan = pushedPlan {
+                SavingsPlanDetailView(plan: plan)
+            }
+        }
+        .sheet(item: $planEditorBox) { box in SavingsPlanEditorSheet(editing: box.item) }
         .sheet(isPresented: $showLocMgr) { locMgrSheet }
+        .alert("确认删除该存钱计划？", isPresented: Binding(
+            get: { pendingDeletePlan != nil },
+            set: { if !$0 { pendingDeletePlan = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeletePlan = nil }
+            Button("确认删除", role: .destructive) {
+                if let pl = pendingDeletePlan { store.deleteSavingsPlan(pl.id) }
+                pendingDeletePlan = nil
+            }
+        } message: {
+            Text("删除后该计划与存取进度将无法恢复。")
+        }
+    }
+
+    private func planRowCard(_ plan: SavingsPlan, idx: Int) -> some View {
+        let p = store.themeStyle.palette
+        let recs = store.snapshot.savingsRecords.filter { $0.planId == plan.id }
+        let saved = recs.reduce(Int64(0)) { $0 + ($1.type == "DEPOSIT" ? $1.amountCents : -$1.amountCents) }
+        let planPct = plan.targetCents > 0 ? min(100, max(0, Int((Double(saved) / Double(plan.targetCents) * 100.0).rounded()))) : 0
+        let accent = Color(hex: plan.colorHex.isEmpty ? palettes[idx % palettes.count] : plan.colorHex)
+
+        return SwipeActionCard(
+            actions: [
+                SwipeRowAction(label: "编辑", symbol: "pencil", bgColor: p.primary, fgColor: .white) {
+                    planEditorBox = EditorBox(item: plan)
+                },
+                SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                    pendingDeletePlan = plan
+                }
+            ],
+            onTap: {
+                pushedPlan = plan
+                pushDetail = true
+            }
+        ) {
+            LuminaCard(cornerRadius: 20, padding: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        CategoryIconBadge(iconKey: "savings", color: accent, size: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plan.name).font(.system(size: 16, weight: .bold)).foregroundColor(p.textPrimary)
+                            Text("\(plan.defaultLocation) · \(recs.count) 笔记录")
+                                .font(.system(size: 11.5)).foregroundColor(p.textMuted)
+                        }
+                        Spacer()
+                        Text("\(planPct)%")
+                            .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                            .foregroundColor(accent)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(accent.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(LuminaFormat.yuan(saved, hidden: store.hideAmounts))
+                            .font(.system(size: 18, weight: .bold).monospacedDigit()).foregroundColor(p.textPrimary)
+                        Text("/ \(LuminaFormat.yuan(plan.targetCents, hidden: store.hideAmounts))")
+                            .font(.system(size: 12).monospacedDigit()).foregroundColor(p.textMuted)
+                        Spacer()
+                        Text("差 \(LuminaFormat.yuanCompact(max(0, plan.targetCents - saved), hidden: store.hideAmounts))")
+                            .font(.system(size: 12).monospacedDigit()).foregroundColor(p.textSecondary)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(p.surfaceElevated)
+                            Capsule().fill(accent).frame(width: geo.size.width * CGFloat(planPct) / 100.0)
+                        }
+                    }.frame(height: 6)
+                }
+            }
+        }
     }
 
     private var locMgrSheet: some View {
@@ -169,9 +201,9 @@ private struct SavingsPlanDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let plan: SavingsPlan
 
-    @State private var showRecSheet = false
-    @State private var recType = "DEPOSIT"
-    @State private var showEditPlan = false
+    @State private var recTypeBox: EditorBox<String>? = nil
+    @State private var editPlanBox: EditorBox<SavingsPlan>? = nil
+    @State private var pendingDeleteRec: SavingsRecord? = nil
 
     private var latestPlan: SavingsPlan {
         store.snapshot.savingsPlans.first(where: { $0.id == plan.id }) ?? plan
@@ -211,7 +243,7 @@ private struct SavingsPlanDetailView: View {
 
                     HStack(spacing: 12) {
                         Button {
-                            recType = "DEPOSIT"; showRecSheet = true
+                            recTypeBox = EditorBox(item: "DEPOSIT")
                         } label: {
                             Text("+ 存入一笔")
                                 .font(.system(size: 14.5, weight: .bold))
@@ -221,7 +253,7 @@ private struct SavingsPlanDetailView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         Button {
-                            recType = "WITHDRAW"; showRecSheet = true
+                            recTypeBox = EditorBox(item: "WITHDRAW")
                         } label: {
                             Text("- 取出一笔")
                                 .font(.system(size: 14.5, weight: .bold))
@@ -239,25 +271,46 @@ private struct SavingsPlanDetailView: View {
                                 Text("暂无存取记录").font(.system(size: 13)).foregroundColor(p.textMuted).padding(.vertical, 10)
                             } else {
                                 ForEach(records) { r in
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text("\(r.locationName)\(r.note.isEmpty ? "" : " · \(r.note)")")
-                                                .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary)
-                                            Text(LuminaFormat.dotDateHour(fromMs: r.occurredAt))
-                                                .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                                    SwipeActionCard(
+                                        actions: [
+                                            SwipeRowAction(label: "删除", symbol: "trash", bgColor: p.expense, fgColor: .white) {
+                                                pendingDeleteRec = r
+                                            }
+                                        ],
+                                        onTap: {}
+                                    ) {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text("\(r.locationName)\(r.note.isEmpty ? "" : " · \(r.note)")")
+                                                    .font(.system(size: 14, weight: .semibold)).foregroundColor(p.textPrimary)
+                                                Text(LuminaFormat.dotDateHour(fromMs: r.occurredAt))
+                                                    .font(.system(size: 11.5).monospacedDigit()).foregroundColor(p.textMuted)
+                                            }
+                                            Spacer()
+                                            Text("\(r.type == "DEPOSIT" ? "+" : "-")\(LuminaFormat.yuan(r.amountCents, hidden: store.hideAmounts))")
+                                                .font(.system(size: 15, weight: .bold).monospacedDigit())
+                                                .foregroundColor(r.type == "DEPOSIT" ? p.income : p.expense)
                                         }
-                                        Spacer()
-                                        Text("\(r.type == "DEPOSIT" ? "+" : "-")\(LuminaFormat.yuan(r.amountCents, hidden: store.hideAmounts))")
-                                            .font(.system(size: 15, weight: .bold).monospacedDigit())
-                                            .foregroundColor(r.type == "DEPOSIT" ? p.income : p.expense)
-                                    }
-                                    .padding(.vertical, 4)
-                                    .contextMenu {
-                                        Button(role: .destructive) { store.deleteSavingsRecord(r.id) } label: { Label("删除记录", systemImage: "trash") }
+                                        .padding(.vertical, 6)
+                                        .background(p.surface)
                                     }
                                 }
                             }
                         }
+                    }
+
+                    LuminaCard(cornerRadius: 18, padding: 14) {
+                        DetailActionFooter(
+                            deleteTitle: "确认删除「\(latestPlan.name)」？",
+                            deleteMessage: "删除后该存钱计划与存取统计将无法恢复。",
+                            onDelete: {
+                                store.deleteSavingsPlan(latestPlan.id)
+                                dismiss()
+                            },
+                            onEdit: {
+                                editPlanBox = EditorBox(item: latestPlan)
+                            }
+                        )
                     }
                 }
                 .padding(.horizontal, 16)
@@ -266,17 +319,20 @@ private struct SavingsPlanDetailView: View {
         }
         .navigationTitle(latestPlan.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("编辑") { showEditPlan = true }
-                Button("删除", role: .destructive) {
-                    store.deleteSavingsPlan(latestPlan.id)
-                    dismiss()
-                }
+        .sheet(item: $editPlanBox) { box in SavingsPlanEditorSheet(editing: box.item) }
+        .sheet(item: $recTypeBox) { box in SavingsRecordEditorSheet(plan: latestPlan, initialType: box.item ?? "DEPOSIT") }
+        .alert("确认删除这笔存取记录？", isPresented: Binding(
+            get: { pendingDeleteRec != nil },
+            set: { if !$0 { pendingDeleteRec = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteRec = nil }
+            Button("确认删除", role: .destructive) {
+                if let r = pendingDeleteRec { store.deleteSavingsRecord(r.id) }
+                pendingDeleteRec = nil
             }
+        } message: {
+            Text("删除后已存金额将重新计算。")
         }
-        .sheet(isPresented: $showEditPlan) { SavingsPlanEditorSheet(editing: latestPlan) }
-        .sheet(isPresented: $showRecSheet) { SavingsRecordEditorSheet(plan: latestPlan, initialType: recType) }
     }
 }
 
@@ -285,13 +341,30 @@ private struct SavingsPlanEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let editing: SavingsPlan?
 
-    @State private var name = ""
-    @State private var targetText = ""
-    @State private var location = "微信"
-    @State private var colorHex = "#2FB895"
-    @State private var note = ""
+    @State private var name: String
+    @State private var targetText: String
+    @State private var location: String
+    @State private var colorHex: String
+    @State private var note: String
 
     private let colors = ["#2FB895", "#7B7AF7", "#5A98F8", "#F06D97", "#EB9B54"]
+
+    init(editing: SavingsPlan?) {
+        self.editing = editing
+        if let e = editing {
+            _name = State(initialValue: e.name)
+            _targetText = State(initialValue: LuminaFormat.centsToInput(e.targetCents))
+            _location = State(initialValue: e.defaultLocation)
+            _colorHex = State(initialValue: e.colorHex)
+            _note = State(initialValue: e.note)
+        } else {
+            _name = State(initialValue: "")
+            _targetText = State(initialValue: "")
+            _location = State(initialValue: "微信")
+            _colorHex = State(initialValue: "#2FB895")
+            _note = State(initialValue: "")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -348,10 +421,7 @@ private struct SavingsPlanEditorSheet: View {
                 }
             }
             .onAppear {
-                if let e = editing {
-                    name = e.name; targetText = LuminaFormat.centsToInput(e.targetCents)
-                    location = e.defaultLocation; colorHex = e.colorHex; note = e.note
-                } else {
+                if editing == nil && !store.savingsLocations.contains(location) {
                     location = store.savingsLocations.first ?? "微信"
                 }
             }
@@ -366,11 +436,18 @@ private struct SavingsRecordEditorSheet: View {
     let plan: SavingsPlan
     let initialType: String
 
-    @State private var type = "DEPOSIT"
+    @State private var type: String
     @State private var amountText = ""
-    @State private var location = "微信"
+    @State private var location: String
     @State private var date = Date()
     @State private var note = ""
+
+    init(plan: SavingsPlan, initialType: String) {
+        self.plan = plan
+        self.initialType = initialType
+        _type = State(initialValue: initialType)
+        _location = State(initialValue: plan.defaultLocation)
+    }
 
     var body: some View {
         NavigationStack {
