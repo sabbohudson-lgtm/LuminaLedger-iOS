@@ -27,7 +27,13 @@ struct MineView: View {
     @State private var ledgersTabBox: EditorBox<Int>? = nil
 
     private var companionDays: Int {
-        guard let earliest = store.snapshot.transactions.map({ $0.occurredAt }).min() else { return 1 }
+        let bookkeepTxs = store.snapshot.transactions.filter { tx in
+            let n = tx.note.trimmingCharacters(in: .whitespaces)
+            return !n.hasPrefix("购入资产：") && !n.hasPrefix("购买资产：") && !n.hasPrefix("资产购入：")
+        }
+        let earliestCreated = bookkeepTxs.map(\.createdAt).filter { $0 > 0 }.min()
+            ?? store.currentUser?.createdAt
+        guard let earliest = earliestCreated, earliest > 0 else { return 1 }
         return max(1, LuminaFormat.daysBetween(startYmd: LuminaFormat.ymd(fromMs: earliest), endYmd: LuminaFormat.todayYmd()) + 1)
     }
 
@@ -516,11 +522,19 @@ private struct ProfileEditorSheet: View {
     }
 }
 
-// MARK: - Account Settings (Quick Switch & Logout Only)
+// MARK: - Account Settings (Quick Switch, Add/Login Another Account & Safe Logout)
 
 private struct AccountSettingsSheet: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
+
+    @State private var switchingUserId: String? = nil
+    @State private var showAddLoginForm = false
+    @State private var loginUsername = ""
+    @State private var loginPassword = ""
+    @State private var inlineError: String? = nil
+    @State private var pendingRemoveAccount: SavedAccount? = nil
+    @State private var showLogoutConfirm = false
 
     var body: some View {
         let p = store.themeStyle.palette
@@ -532,40 +546,177 @@ private struct AccountSettingsSheet: View {
                         HStack { Text("昵称"); Spacer(); Text(u.displayName) }
                     }
                 }
+
+                if let err = inlineError, !err.isEmpty {
+                    Section {
+                        Text(err)
+                            .font(.system(size: 13))
+                            .foregroundColor(p.expense)
+                    }
+                }
+
                 if !store.savedAccounts.isEmpty {
                     Section("快速切换账号") {
                         ForEach(store.savedAccounts) { acc in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(acc.displayName).fontWeight(.semibold)
-                                    Text("@\(acc.username.uppercased())").font(.caption).foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                if acc.userId == store.currentUser?.id {
-                                    Text("当前").font(.caption).foregroundColor(p.primary).fontWeight(.bold)
-                                } else {
-                                    Button("切换") {
-                                        Task { await store.switchToSavedAccount(acc); dismiss() }
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .foregroundColor(p.primary)
-                                }
-                            }
+                            savedAccountRow(acc, palette: p)
                         }
                     }
                 }
+
+                Section("添加或登录其他账号") {
+                    if showAddLoginForm {
+                        TextField("输入账号", text: $loginUsername)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .onChange(of: loginUsername) { val in
+                                let up = val.uppercased()
+                                if up != val { loginUsername = up }
+                            }
+                        SecureField("输入密码（至少 6 位）", text: $loginPassword)
+                        HStack {
+                            Button("取消") {
+                                showAddLoginForm = false
+                                inlineError = nil
+                                loginPassword = ""
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundColor(.secondary)
+
+                            Spacer()
+
+                            Button {
+                                performAddLogin()
+                            } label: {
+                                if store.isAuthLoading && switchingUserId == nil {
+                                    ProgressView()
+                                } else {
+                                    Text("登录并切换").fontWeight(.bold)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.primary)
+                            .disabled(store.isAuthLoading || loginUsername.trimmingCharacters(in: .whitespaces).isEmpty || loginPassword.isEmpty)
+                        }
+                    } else {
+                        Button {
+                            inlineError = nil
+                            showAddLoginForm = true
+                        } label: {
+                            Label("登录其他账号", systemImage: "person.badge.plus")
+                                .foregroundColor(p.primary)
+                        }
+                    }
+                }
+
                 Section {
                     Button("退出当前账号", role: .destructive) {
-                        dismiss()
-                        store.logout()
+                        showLogoutConfirm = true
                     }
+                    .disabled(store.isAuthLoading)
                 }
             }
             .navigationTitle("账号设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                        .disabled(store.isAuthLoading)
+                }
+            }
+            .alert("确认移除已保存的账号？", isPresented: Binding(
+                get: { pendingRemoveAccount != nil },
+                set: { if !$0 { pendingRemoveAccount = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingRemoveAccount = nil }
+                Button("确认移除", role: .destructive) {
+                    if let acc = pendingRemoveAccount {
+                        store.removeSavedAccount(acc.userId)
+                    }
+                    pendingRemoveAccount = nil
+                }
+            } message: {
+                Text("仅移除本机快捷切换记录，不会删除云端账号数据。")
+            }
+            .alert("确认退出当前账号？", isPresented: $showLogoutConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("确认退出", role: .destructive) {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        store.logout()
+                    }
+                }
+            } message: {
+                Text("退出后可随时重新登录或通过历史账号一键切换回来。")
+            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func savedAccountRow(_ acc: SavedAccount, palette p: LuminaPalette) -> some View {
+        let isCurrent = acc.userId == store.currentUser?.id
+        let isSwitchingThis = switchingUserId == acc.userId
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(acc.displayName).fontWeight(.semibold)
+                Text("@\(acc.username.uppercased())").font(.caption).foregroundColor(.secondary)
+            }
+            Spacer()
+            if isCurrent {
+                Text("当前")
+                    .font(.caption)
+                    .foregroundColor(p.primary)
+                    .fontWeight(.bold)
+            } else if isSwitchingThis {
+                ProgressView()
+            } else {
+                Button("切换") {
+                    performQuickSwitch(acc)
+                }
+                .buttonStyle(.borderless)
+                .foregroundColor(p.primary)
+                .disabled(store.isAuthLoading)
+
+                Button {
+                    pendingRemoveAccount = acc
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.isAuthLoading)
+            }
+        }
+    }
+
+    private func performQuickSwitch(_ acc: SavedAccount) {
+        inlineError = nil
+        switchingUserId = acc.userId
+        Task {
+            let ok = await store.switchToSavedAccount(acc)
+            switchingUserId = nil
+            if ok {
+                dismiss()
+            } else {
+                inlineError = store.authError ?? "切换失败，请用密码重新登录"
+                loginUsername = acc.username.uppercased()
+                loginPassword = ""
+                showAddLoginForm = true
+            }
+        }
+    }
+
+    private func performAddLogin() {
+        inlineError = nil
+        Task {
+            let ok = await store.login(username: loginUsername, password: loginPassword)
+            if ok {
+                store.showToast("已登录并切换账号")
+                dismiss()
+            } else {
+                inlineError = store.authError ?? "登录失败，请检查账号或密码"
+            }
+        }
     }
 }
 
@@ -1001,7 +1152,7 @@ private struct GeneralSettingsSheet: View {
                                             Text("快捷指令与智能记账")
                                                 .font(.system(size: 14.5, weight: .semibold))
                                                 .foregroundColor(p.textPrimary)
-                                            Text("轻点背面截屏识数 · 长按「+」0.5s语音记账 · 桌面小组件")
+                                            Text("轻点背面截屏识数 · 长按「+」语音记账 · 桌面小组件")
                                                 .font(.system(size: 11.5))
                                                 .foregroundColor(p.textMuted)
                                                 .lineLimit(2)

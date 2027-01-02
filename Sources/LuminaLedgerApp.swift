@@ -345,7 +345,7 @@ private struct RootContainerView: View {
                     plusPressStartY = value.startLocation.y
                     plusHoldTimer?.cancel()
                     plusHoldTimer = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        try? await Task.sleep(nanoseconds: 250_000_000)
                         guard !Task.isCancelled, isPressingPlus, !didEnterVoiceHold else { return }
                         beginVoiceHold()
                     }
@@ -380,7 +380,7 @@ private struct RootContainerView: View {
                 break
             case .requestedPermission:
                 abortVoiceHold()
-                store.showToast("语音权限已授权，请再次长按「+」0.5秒开始说话")
+                store.showToast("语音权限已授权，请再次长按「+」开始说话")
             case .denied(let msg):
                 abortVoiceHold()
                 store.showToast(msg, isError: true)

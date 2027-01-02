@@ -311,18 +311,22 @@ struct AppsHubView: View {
         let activeSessions = sessions.filter { !$0.isFinished }
         let latest = activeSessions.first ?? sessions.first
         let statusText: String = {
-            guard let s = latest else { return "聚餐/自助餐多人独立计数与合计" }
+            guard let s = latest else { return "多人计分、计费与自由计数" }
             if !s.isFinished {
-                return "进行中 · \(s.title)（\(s.totalPeople)人 · \(s.totalQuantity)份）"
+                return "进行中 · \(s.title)（\(s.totalPeople)人 · \(s.totalQuantity)项）"
             }
             return "共 \(sessions.count) 场 · 最近 \(s.title)"
         }()
         let pillText: String = {
             guard let s = latest else { return "去计数" }
-            if s.totalCents > 0 {
-                return LuminaFormat.yuanCompact(s.totalCents, hidden: store.hideAmounts)
+            switch s.modeEnum {
+            case .score:
+                return CountingMode.formatScore(s.totalCents, showPlus: false)
+            case .currency:
+                return s.totalCents != 0 ? LuminaFormat.yuanCompact(s.totalCents, hidden: store.hideAmounts) : "\(s.totalQuantity) 份"
+            case .count:
+                return "\(s.totalQuantity) 次"
             }
-            return "\(s.totalQuantity) 份"
         }()
         return NavigationLink(value: AppHubRoute.counting) {
             AppHubModuleCard(

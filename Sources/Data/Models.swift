@@ -1692,22 +1692,116 @@ struct CloudAppHubConfig: Codable, Equatable {
     }
 }
 
-// MARK: - 轻松计数（聚餐 / 自助餐多人独立计数）
+// MARK: - 轻松计数（支持计分 / 计费 / 纯计数三模式 + 云端自定义模板库）
+
+enum CountingMode: String, CaseIterable, Codable, Identifiable {
+    case score = "SCORE"
+    case currency = "CURRENCY"
+    case count = "COUNT"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .score: return "计分模式"
+        case .currency: return "计费模式"
+        case .count: return "纯计数"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .score: return "计分"
+        case .currency: return "计费"
+        case .count: return "纯计数"
+        }
+    }
+
+    var unitName: String {
+        switch self {
+        case .score: return "分"
+        case .currency: return "元"
+        case .count: return "次"
+        }
+    }
+
+    static func from(_ raw: String?) -> CountingMode {
+        switch raw?.uppercased() {
+        case "SCORE": return .score
+        case "COUNT": return .count
+        default: return .currency
+        }
+    }
+
+    static func formatScore(_ scaled: Int64, showPlus: Bool = false) -> String {
+        let sign = scaled < 0 ? "-" : (showPlus && scaled > 0 ? "+" : "")
+        let absVal = Double(abs(scaled)) / 100.0
+        if abs(absVal.rounded() - absVal) < 0.001 {
+            return String(format: "%@%.0f分", sign, absVal)
+        }
+        if abs((absVal * 10).rounded() - absVal * 10) < 0.001 {
+            return String(format: "%@%.1f分", sign, absVal)
+        }
+        return String(format: "%@%.2f分", sign, absVal)
+    }
+
+    static func formatSignedInput(_ scaled: Int64) -> String {
+        if scaled == 0 { return "" }
+        let sign = scaled < 0 ? "-" : ""
+        let absVal = Double(abs(scaled)) / 100.0
+        if abs(absVal.rounded() - absVal) < 0.001 {
+            return String(format: "%@%.0f", sign, absVal)
+        }
+        return String(format: "%@%.2f", sign, absVal).replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
+    }
+
+    func formatValue(_ scaled: Int64, hidden: Bool = false, showPlusForScore: Bool = false) -> String {
+        switch self {
+        case .score:
+            return Self.formatScore(scaled, showPlus: showPlusForScore)
+        case .currency:
+            return LuminaFormat.yuan(scaled, hidden: hidden)
+        case .count:
+            return "纯计数"
+        }
+    }
+}
 
 struct CountingItem: Codable, Equatable, Identifiable {
     var id: String
     var name: String
+    /// CURRENCY: 单价(分); SCORE: 权重分值×100(支持负数，如 -300 = -3分); COUNT: 0
     var unitPriceCents: Int64
     var quantity: Int
+    var category: String
 
     var subtotalCents: Int64 {
-        max(0, unitPriceCents) * Int64(max(0, quantity))
+        unitPriceCents * Int64(max(0, quantity))
+    }
+
+    init(id: String, name: String, unitPriceCents: Int64, quantity: Int, category: String = "") {
+        self.id = id
+        self.name = name
+        self.unitPriceCents = unitPriceCents
+        self.quantity = quantity
+        self.category = category
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? LuminaFormat.genId("ci")
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.unitPriceCents = (try? c.decode(Int64.self, forKey: .unitPriceCents)) ?? 0
+        self.quantity = (try? c.decode(Int.self, forKey: .quantity)) ?? 0
+        self.category = (try? c.decode(String.self, forKey: .category)) ?? ""
     }
 }
 
 struct CountingParticipant: Codable, Equatable, Identifiable {
     var id: String
     var name: String
+    var userId: String?
+    var updatedAt: Int64
     var items: [CountingItem]
 
     var totalQuantity: Int {
@@ -1717,56 +1811,274 @@ struct CountingParticipant: Codable, Equatable, Identifiable {
     var totalCents: Int64 {
         items.reduce(Int64(0)) { $0 + $1.subtotalCents }
     }
+
+    init(id: String, name: String, userId: String? = nil, updatedAt: Int64 = Date.nowMs, items: [CountingItem] = []) {
+        self.id = id
+        self.name = name
+        self.userId = userId
+        self.updatedAt = updatedAt
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? LuminaFormat.genId("cp")
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? "成员"
+        self.userId = try? c.decodeIfPresent(String.self, forKey: .userId)
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0
+        self.items = (try? c.decode([CountingItem].self, forKey: .items)) ?? []
+    }
 }
 
 struct CountingPreset: Codable, Equatable, Identifiable {
     var id: String
     var name: String
+    /// CURRENCY: 单价(分); SCORE: 权重分值×100(支持负数); COUNT: 0
     var unitPriceCents: Int64
     var colorHex: String
+    var category: String
 
-    static let builtInPacks: [(title: String, subtitle: String, presets: [CountingPreset])] = [
-        (
-            "回转寿司盘价",
-            "按盘子颜色一键 +1",
-            [
-                CountingPreset(id: "pr_sushi_y", name: "黄盘", unitPriceCents: 800, colorHex: "#D49046"),
-                CountingPreset(id: "pr_sushi_r", name: "红盘", unitPriceCents: 1200, colorHex: "#DC6E94"),
-                CountingPreset(id: "pr_sushi_b", name: "蓝盘", unitPriceCents: 1800, colorHex: "#5A8BE8"),
-                CountingPreset(id: "pr_sushi_g", name: "金盘", unitPriceCents: 2800, colorHex: "#7D6EE7")
-            ]
+    init(id: String, name: String, unitPriceCents: Int64, colorHex: String, category: String = "") {
+        self.id = id
+        self.name = name
+        self.unitPriceCents = unitPriceCents
+        self.colorHex = colorHex
+        self.category = category
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? LuminaFormat.genId("pr")
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.unitPriceCents = (try? c.decode(Int64.self, forKey: .unitPriceCents)) ?? 0
+        self.colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#6D9C3B"
+        self.category = (try? c.decode(String.self, forKey: .category)) ?? ""
+    }
+}
+
+struct CountingTemplate: Codable, Equatable, Identifiable {
+    var id: String
+    var userId: String
+    var name: String
+    var mode: String
+    var defaultPeople: Int
+    var costPerPersonCents: Int64
+    var itemsJson: String
+    var sortOrder: Int
+    var createdAt: Int64
+    var updatedAt: Int64
+    var deletedAt: Int64?
+
+    var modeEnum: CountingMode { CountingMode.from(mode) }
+
+    var items: [CountingPreset] {
+        guard let data = itemsJson.data(using: .utf8),
+              let list = try? JSONDecoder().decode([CountingPreset].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    var categories: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for it in items {
+            let clean = it.category.trimmingCharacters(in: .whitespaces)
+            if !clean.isEmpty && seen.insert(clean).inserted {
+                out.append(clean)
+            }
+        }
+        return out
+    }
+
+    var isBuiltIn: Bool {
+        Self.builtInIds.contains(id)
+    }
+
+    static let builtInIds: Set<String> = Set(builtInDefaults.map { $0.id })
+
+    static let builtInDefaults: [CountingTemplate] = [
+        CountingTemplate(
+            id: "tpl_doudizhu",
+            name: "斗地主计分",
+            mode: "SCORE",
+            defaultPeople: 3,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_ddz_lw", name: "地主胜", unitPriceCents: 600, colorHex: "#DC6E94", category: "地主"),
+                CountingPreset(id: "pr_ddz_ll", name: "地主负", unitPriceCents: -600, colorHex: "#64748B", category: "地主"),
+                CountingPreset(id: "pr_ddz_fw", name: "农民胜", unitPriceCents: 300, colorHex: "#6D9C3B", category: "农民"),
+                CountingPreset(id: "pr_ddz_fl", name: "农民负", unitPriceCents: -300, colorHex: "#D97559", category: "农民"),
+                CountingPreset(id: "pr_ddz_bm", name: "炸弹加分", unitPriceCents: 600, colorHex: "#7D6EE7", category: "加倍")
+            ]),
+            sortOrder: 1
         ),
-        (
-            "烧烤撸串",
-            "常见串价快捷加签",
-            [
-                CountingPreset(id: "pr_bbq_v", name: "素串", unitPriceCents: 300, colorHex: "#2FA37E"),
-                CountingPreset(id: "pr_bbq_m", name: "肉串", unitPriceCents: 500, colorHex: "#D97559"),
-                CountingPreset(id: "pr_bbq_s", name: "大串/海鲜", unitPriceCents: 1000, colorHex: "#5A8BE8"),
-                CountingPreset(id: "pr_bbq_d", name: "饮品/啤酒", unitPriceCents: 800, colorHex: "#D49046")
-            ]
+        CountingTemplate(
+            id: "tpl_game_score",
+            name: "游戏通用计分",
+            mode: "SCORE",
+            defaultPeople: 2,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_gm_p1", name: "加1分", unitPriceCents: 100, colorHex: "#6D9C3B", category: "加分"),
+                CountingPreset(id: "pr_gm_p5", name: "加5分", unitPriceCents: 500, colorHex: "#5A8BE8", category: "加分"),
+                CountingPreset(id: "pr_gm_p10", name: "加10分", unitPriceCents: 1000, colorHex: "#7D6EE7", category: "加分"),
+                CountingPreset(id: "pr_gm_m1", name: "扣1分", unitPriceCents: -100, colorHex: "#D97559", category: "扣分"),
+                CountingPreset(id: "pr_gm_m5", name: "扣5分", unitPriceCents: -500, colorHex: "#DC6E94", category: "扣分")
+            ]),
+            sortOrder: 2
         ),
-        (
-            "火锅自助",
-            "涮肉配菜快捷加份",
-            [
-                CountingPreset(id: "pr_hp_beef", name: "肥牛卷", unitPriceCents: 3800, colorHex: "#DC6E94"),
-                CountingPreset(id: "pr_hp_tripe", name: "毛肚", unitPriceCents: 4200, colorHex: "#D97559"),
-                CountingPreset(id: "pr_hp_shrimp", name: "虾滑", unitPriceCents: 3600, colorHex: "#5A8BE8"),
-                CountingPreset(id: "pr_hp_veg", name: "素菜拼盘", unitPriceCents: 1800, colorHex: "#6D9C3B")
-            ]
+        CountingTemplate(
+            id: "tpl_mahjong",
+            name: "麻将 / 桌游计分",
+            mode: "SCORE",
+            defaultPeople: 4,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_mj_zm", name: "自摸", unitPriceCents: 600, colorHex: "#DC6E94", category: "胡牌"),
+                CountingPreset(id: "pr_mj_jp", name: "接炮", unitPriceCents: 400, colorHex: "#6D9C3B", category: "胡牌"),
+                CountingPreset(id: "pr_mj_dp", name: "点炮", unitPriceCents: -400, colorHex: "#D97559", category: "扣分"),
+                CountingPreset(id: "pr_mj_gg", name: "杠分", unitPriceCents: 200, colorHex: "#5A8BE8", category: "加分")
+            ]),
+            sortOrder: 3
         ),
-        (
-            "无限自助纯计件",
-            "单价 ¥0，只记录吃了几盘",
-            [
-                CountingPreset(id: "pr_bf_meat", name: "肉盘", unitPriceCents: 0, colorHex: "#DC6E94"),
-                CountingPreset(id: "pr_bf_sea", name: "海鲜", unitPriceCents: 0, colorHex: "#2F9EB2"),
-                CountingPreset(id: "pr_bf_des", name: "甜品", unitPriceCents: 0, colorHex: "#D49046"),
-                CountingPreset(id: "pr_bf_drk", name: "饮品", unitPriceCents: 0, colorHex: "#6D9C3B")
-            ]
+        CountingTemplate(
+            id: "tpl_sports",
+            name: "球赛 / 运动计分",
+            mode: "SCORE",
+            defaultPeople: 2,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_sp_1", name: "得分+1", unitPriceCents: 100, colorHex: "#2FA37E", category: "得分"),
+                CountingPreset(id: "pr_sp_2", name: "两分+2", unitPriceCents: 200, colorHex: "#5A8BE8", category: "得分"),
+                CountingPreset(id: "pr_sp_3", name: "三分+3", unitPriceCents: 300, colorHex: "#7D6EE7", category: "得分"),
+                CountingPreset(id: "pr_sp_f", name: "失误-1", unitPriceCents: -100, colorHex: "#DC6E94", category: "扣分")
+            ]),
+            sortOrder: 4
+        ),
+        CountingTemplate(
+            id: "tpl_buffet",
+            name: "自助餐回本",
+            mode: "CURRENCY",
+            defaultPeople: 2,
+            costPerPersonCents: 12800,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_bf_beef", name: "和牛/肥牛", unitPriceCents: 3800, colorHex: "#DC6E94", category: "肉类"),
+                CountingPreset(id: "pr_bf_lamb", name: "烤羊排", unitPriceCents: 2800, colorHex: "#D97559", category: "肉类"),
+                CountingPreset(id: "pr_bf_salmon", name: "三文鱼刺身", unitPriceCents: 4500, colorHex: "#5A8BE8", category: "海鲜"),
+                CountingPreset(id: "pr_bf_shrimp", name: "大虾/扇贝", unitPriceCents: 3200, colorHex: "#2F9EB2", category: "海鲜"),
+                CountingPreset(id: "pr_bf_ice", name: "冰淇淋/甜品", unitPriceCents: 2800, colorHex: "#D49046", category: "甜品饮品"),
+                CountingPreset(id: "pr_bf_drink", name: "饮品/鲜榨", unitPriceCents: 1800, colorHex: "#6D9C3B", category: "甜品饮品")
+            ]),
+            sortOrder: 5
+        ),
+        CountingTemplate(
+            id: "tpl_sushi",
+            name: "回转寿司 / 盘价",
+            mode: "CURRENCY",
+            defaultPeople: 2,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_sushi_y", name: "黄盘", unitPriceCents: 800, colorHex: "#D49046", category: "盘价"),
+                CountingPreset(id: "pr_sushi_r", name: "红盘", unitPriceCents: 1200, colorHex: "#DC6E94", category: "盘价"),
+                CountingPreset(id: "pr_sushi_b", name: "蓝盘", unitPriceCents: 1800, colorHex: "#5A8BE8", category: "盘价"),
+                CountingPreset(id: "pr_sushi_g", name: "金盘", unitPriceCents: 2800, colorHex: "#7D6EE7", category: "盘价")
+            ]),
+            sortOrder: 6
+        ),
+        CountingTemplate(
+            id: "tpl_bbq",
+            name: "门店点单 / 烧烤",
+            mode: "CURRENCY",
+            defaultPeople: 2,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_bbq_v", name: "素串", unitPriceCents: 300, colorHex: "#2FA37E", category: "菜品"),
+                CountingPreset(id: "pr_bbq_m", name: "肉串", unitPriceCents: 500, colorHex: "#D97559", category: "菜品"),
+                CountingPreset(id: "pr_bbq_s", name: "招牌海鲜", unitPriceCents: 1000, colorHex: "#5A8BE8", category: "菜品"),
+                CountingPreset(id: "pr_bbq_d", name: "饮品", unitPriceCents: 800, colorHex: "#D49046", category: "饮品")
+            ]),
+            sortOrder: 7
+        ),
+        CountingTemplate(
+            id: "tpl_pure_count",
+            name: "通用纯计数",
+            mode: "COUNT",
+            defaultPeople: 2,
+            itemsJson: CountingSession.encodePresets([
+                CountingPreset(id: "pr_cnt_a", name: "项目A", unitPriceCents: 0, colorHex: "#6D9C3B", category: "默认"),
+                CountingPreset(id: "pr_cnt_b", name: "项目B", unitPriceCents: 0, colorHex: "#5A8BE8", category: "默认"),
+                CountingPreset(id: "pr_cnt_c", name: "项目C", unitPriceCents: 0, colorHex: "#D49046", category: "默认"),
+                CountingPreset(id: "pr_cnt_d", name: "项目D", unitPriceCents: 0, colorHex: "#DC6E94", category: "默认")
+            ]),
+            sortOrder: 8
         )
     ]
+
+    static func merged(storedAll: [CountingTemplate]) -> [CountingTemplate] {
+        let byId = Dictionary(uniqueKeysWithValues: storedAll.map { ($0.id, $0) })
+        var out: [CountingTemplate] = []
+        for def in builtInDefaults {
+            if let override = byId[def.id] {
+                if override.deletedAt == nil { out.append(override) }
+            } else {
+                out.append(def)
+            }
+        }
+        let customs = storedAll
+            .filter { !builtInIds.contains($0.id) && $0.deletedAt == nil }
+            .sorted { ($0.sortOrder, $0.createdAt) < ($1.sortOrder, $1.createdAt) }
+        out.append(contentsOf: customs)
+        return out
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userId = "user_id"
+        case name, mode
+        case defaultPeople = "default_people"
+        case costPerPersonCents = "cost_per_person_cents"
+        case itemsJson = "items_json"
+        case sortOrder = "sort_order"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+    }
+
+    init(
+        id: String = "",
+        userId: String = "",
+        name: String,
+        mode: String = "SCORE",
+        defaultPeople: Int = 3,
+        costPerPersonCents: Int64 = 0,
+        itemsJson: String = "[]",
+        sortOrder: Int = 0,
+        createdAt: Int64 = Date.nowMs,
+        updatedAt: Int64 = Date.nowMs,
+        deletedAt: Int64? = nil
+    ) {
+        self.id = id
+        self.userId = userId
+        self.name = name
+        self.mode = mode
+        self.defaultPeople = max(1, min(20, defaultPeople))
+        self.costPerPersonCents = max(0, costPerPersonCents)
+        self.itemsJson = itemsJson
+        self.sortOrder = sortOrder
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? "自定义模板"
+        self.mode = (try? c.decode(String.self, forKey: .mode)) ?? "SCORE"
+        self.defaultPeople = max(1, min(20, (try? c.decode(Int.self, forKey: .defaultPeople)) ?? 3))
+        self.costPerPersonCents = max(0, (try? c.decode(Int64.self, forKey: .costPerPersonCents)) ?? 0)
+        self.itemsJson = (try? c.decode(String.self, forKey: .itemsJson)) ?? "[]"
+        self.sortOrder = (try? c.decode(Int.self, forKey: .sortOrder)) ?? 0
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? Date.nowMs
+        self.updatedAt = (try? c.decode(Int64.self, forKey: .updatedAt)) ?? Date.nowMs
+        self.deletedAt = try? c.decodeIfPresent(Int64.self, forKey: .deletedAt)
+    }
 }
 
 struct CountingSession: Codable, Equatable, Identifiable {
@@ -1774,6 +2086,8 @@ struct CountingSession: Codable, Equatable, Identifiable {
     var userId: String
     var title: String
     var sessionDate: String
+    var mode: String // "CURRENCY" | "SCORE" | "COUNT"
+    var costPerPersonCents: Int64
     var status: String // "ACTIVE" or "FINISHED"
     var participantsJson: String
     var presetsJson: String
@@ -1782,7 +2096,24 @@ struct CountingSession: Codable, Equatable, Identifiable {
     var updatedAt: Int64
     var deletedAt: Int64?
 
+    var modeEnum: CountingMode { CountingMode.from(mode) }
     var isFinished: Bool { status == "FINISHED" }
+    var hasCostTarget: Bool { modeEnum == .currency && costPerPersonCents > 0 }
+    var totalCostCents: Int64 { costPerPersonCents * Int64(totalPeople) }
+    var isSharedWithFriends: Bool {
+        let linked = Set(participants.compactMap { ($0.userId ?? "").isEmpty ? nil : $0.userId })
+        return linked.count >= 2
+    }
+
+    func orderedParticipants(currentUserId: String?) -> [CountingParticipant] {
+        let list = participants
+        guard let uid = currentUserId, !uid.isEmpty else { return list }
+        guard let myIdx = list.firstIndex(where: { $0.userId == uid }), myIdx > 0 else { return list }
+        var reordered = list
+        let me = reordered.remove(at: myIdx)
+        reordered.insert(me, at: 0)
+        return reordered
+    }
 
     var participants: [CountingParticipant] {
         guard let data = participantsJson.data(using: .utf8),
@@ -1810,7 +2141,7 @@ struct CountingSession: Codable, Equatable, Identifiable {
         return Int64((Double(totalCents) / Double(count)).rounded())
     }
 
-    /// All unique (name, unitPriceCents) dishes already ordered at this table for 1-tap reuse
+    /// All unique (name, unitPriceCents) items already added by anyone in this session for 1-tap reuse
     var tableDishCatalog: [(name: String, unitPriceCents: Int64)] {
         var seen = Set<String>()
         var out: [(name: String, unitPriceCents: Int64)] = []
@@ -1842,6 +2173,8 @@ struct CountingSession: Codable, Equatable, Identifiable {
         case userId = "user_id"
         case title
         case sessionDate = "session_date"
+        case mode
+        case costPerPersonCents = "cost_per_person_cents"
         case status
         case participantsJson = "participants_json"
         case presetsJson = "presets_json"
@@ -1856,6 +2189,8 @@ struct CountingSession: Codable, Equatable, Identifiable {
         userId: String = "",
         title: String,
         sessionDate: String = LuminaFormat.todayYmd(),
+        mode: String = "CURRENCY",
+        costPerPersonCents: Int64 = 0,
         status: String = "ACTIVE",
         participantsJson: String = "[]",
         presetsJson: String = "[]",
@@ -1868,6 +2203,8 @@ struct CountingSession: Codable, Equatable, Identifiable {
         self.userId = userId
         self.title = title
         self.sessionDate = sessionDate
+        self.mode = mode
+        self.costPerPersonCents = max(0, costPerPersonCents)
         self.status = status
         self.participantsJson = participantsJson
         self.presetsJson = presetsJson
@@ -1883,6 +2220,8 @@ struct CountingSession: Codable, Equatable, Identifiable {
         self.userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
         self.title = (try? c.decode(String.self, forKey: .title)) ?? "轻松计数"
         self.sessionDate = (try? c.decode(String.self, forKey: .sessionDate)) ?? LuminaFormat.todayYmd()
+        self.mode = (try? c.decode(String.self, forKey: .mode)) ?? "CURRENCY"
+        self.costPerPersonCents = max(0, (try? c.decode(Int64.self, forKey: .costPerPersonCents)) ?? 0)
         self.status = (try? c.decode(String.self, forKey: .status)) ?? "ACTIVE"
         self.participantsJson = (try? c.decode(String.self, forKey: .participantsJson)) ?? "[]"
         self.presetsJson = (try? c.decode(String.self, forKey: .presetsJson)) ?? "[]"
@@ -1930,6 +2269,7 @@ struct SyncPayload: Codable {
     var todoTasks: [TodoTask] = []
     var goodItems: [GoodItem] = []
     var countingSessions: [CountingSession] = []
+    var countingTemplates: [CountingTemplate] = []
     var appHubConfig: CloudAppHubConfig? = nil
 
     init(
@@ -1948,6 +2288,7 @@ struct SyncPayload: Codable {
         todoTasks: [TodoTask] = [],
         goodItems: [GoodItem] = [],
         countingSessions: [CountingSession] = [],
+        countingTemplates: [CountingTemplate] = [],
         appHubConfig: CloudAppHubConfig? = nil
     ) {
         self.accounts = accounts
@@ -1965,6 +2306,7 @@ struct SyncPayload: Codable {
         self.todoTasks = todoTasks
         self.goodItems = goodItems
         self.countingSessions = countingSessions
+        self.countingTemplates = countingTemplates
         self.appHubConfig = appHubConfig
     }
 
@@ -1985,6 +2327,7 @@ struct SyncPayload: Codable {
         todoTasks = (try? c.decode(LossyDecodableList<TodoTask>.self, forKey: .todoTasks))?.elements ?? []
         goodItems = (try? c.decode(LossyDecodableList<GoodItem>.self, forKey: .goodItems))?.elements ?? []
         countingSessions = (try? c.decode(LossyDecodableList<CountingSession>.self, forKey: .countingSessions))?.elements ?? []
+        countingTemplates = (try? c.decode(LossyDecodableList<CountingTemplate>.self, forKey: .countingTemplates))?.elements ?? []
         appHubConfig = try? c.decodeIfPresent(CloudAppHubConfig.self, forKey: .appHubConfig)
     }
 }
@@ -2005,6 +2348,7 @@ struct LedgerSnapshot: Equatable {
     var todoTasks: [TodoTask] = []
     var goodItems: [GoodItem] = []
     var countingSessions: [CountingSession] = []
+    var countingTemplates: [CountingTemplate] = CountingTemplate.builtInDefaults
 }
 
 struct DailyReminderConfig: Codable, Equatable {

@@ -60,7 +60,8 @@ final class AppStore: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var pendingAutoSync: Bool = false
     private var pendingForceFullPull: Bool = false
-    private let currentSyncSchemaVersion: Int = 6
+    private var authSessionGeneration: Int = 0
+    private let currentSyncSchemaVersion: Int = 8
 
     var activeLedger: LedgerBook? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -177,62 +178,96 @@ final class AppStore: ObservableObject {
 
     // MARK: - Auth
 
-    func login(username: String, password: String) async {
+    @discardableResult
+    func login(username: String, password: String) async -> Bool {
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty, !password.isEmpty else {
+            authError = "请输入账号和密码"
+            return false
+        }
         isAuthLoading = true
         authError = nil
         do {
-            let res = try await api.login(username: username, password: password)
+            let res = try await api.login(username: cleanUser, password: password)
             guard res.ok, let token = res.token, let user = res.user else {
-                authError = res.error ?? "登录失败"
+                let msg = res.error ?? "登录失败"
+                authError = msg
                 isAuthLoading = false
-                return
+                return false
             }
             applyAuthSuccess(token: token, user: user, ledgers: res.ledgers ?? [])
             await syncNow(forceFullPull: true, silent: true)
             await refreshFriends()
+            isAuthLoading = false
+            return true
         } catch {
             authError = error.localizedDescription
+            isAuthLoading = false
+            return false
         }
-        isAuthLoading = false
     }
 
-    func register(username: String, password: String, displayName: String) async {
+    @discardableResult
+    func register(username: String, password: String, displayName: String) async -> Bool {
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty, password.count >= 6 else {
+            authError = "请输入账号且密码至少 6 位"
+            return false
+        }
         isAuthLoading = true
         authError = nil
         do {
-            let res = try await api.register(username: username, password: password, displayName: displayName)
+            let res = try await api.register(username: cleanUser, password: password, displayName: displayName)
             guard res.ok, let token = res.token, let user = res.user else {
                 authError = res.error ?? "注册失败"
                 isAuthLoading = false
-                return
+                return false
             }
             applyAuthSuccess(token: token, user: user, ledgers: res.ledgers ?? [])
             await syncNow(forceFullPull: true, silent: true)
+            isAuthLoading = false
+            return true
         } catch {
             authError = error.localizedDescription
+            isAuthLoading = false
+            return false
         }
-        isAuthLoading = false
     }
 
-    func switchToSavedAccount(_ acc: SavedAccount) async {
+    @discardableResult
+    func switchToSavedAccount(_ acc: SavedAccount) async -> Bool {
+        if acc.userId == currentUser?.id && isLoggedIn {
+            return true
+        }
+        guard !acc.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let msg = "该账号登录凭证无效，请使用密码重新登录"
+            authError = msg
+            showToast(msg, isError: true, durationSec: 1.8)
+            return false
+        }
         isAuthLoading = true
         authError = nil
         do {
             let res = try await api.getMe(token: acc.token)
             guard res.ok, let user = res.user else {
-                authError = res.error ?? "登录状态已过期，请重新输入密码"
+                let msg = res.error ?? "登录状态已过期，请重新输入密码"
+                authError = msg
+                showToast(msg, isError: true, durationSec: 1.8)
                 isAuthLoading = false
-                return
+                return false
             }
             applyAuthSuccess(token: acc.token, user: user, ledgers: res.ledgers ?? [])
             await syncNow(forceFullPull: true, silent: true)
             await refreshFriends()
             showToast("已切换至 \(user.displayName)")
+            isAuthLoading = false
+            return true
         } catch {
             authError = error.localizedDescription
             showToast(error.localizedDescription, isError: true, durationSec: 1.8)
+            isAuthLoading = false
+            return false
         }
-        isAuthLoading = false
     }
 
     func removeSavedAccount(_ userId: String) {
@@ -241,6 +276,10 @@ final class AppStore: ObservableObject {
     }
 
     private func applyAuthSuccess(token: String, user: UserProfile, ledgers list: [LedgerBook]) {
+        authSessionGeneration += 1
+        isSyncing = false
+        pendingAutoSync = false
+        pendingForceFullPull = false
         db.clearAll()
         prefs.saveSession(token: token, user: user)
         prefs.setLastSyncAtMs(0)
@@ -248,6 +287,9 @@ final class AppStore: ObservableObject {
         savedAccounts = prefs.savedAccounts
         appHubLayout = AppHubLayoutConfig()
         prefs.appHubLayoutConfig = AppHubLayoutConfig()
+        selectedMonth = LuminaFormat.currentYm()
+        friendsState = FriendsState()
+        recycleBinItems = []
         currentUser = user
         isLoggedIn = true
         ledgers = list
@@ -257,6 +299,10 @@ final class AppStore: ObservableObject {
     }
 
     func logout() {
+        authSessionGeneration += 1
+        isSyncing = false
+        pendingAutoSync = false
+        pendingForceFullPull = false
         prefs.clearSession()
         db.clearAll()
         isLoggedIn = false
@@ -265,6 +311,7 @@ final class AppStore: ObservableObject {
         activeLedgerId = ""
         friendsState = FriendsState()
         snapshot = LedgerSnapshot()
+        recycleBinItems = []
         appHubLayout = AppHubLayoutConfig()
         prefs.appHubLayoutConfig = AppHubLayoutConfig()
         savedAccounts = prefs.savedAccounts
@@ -274,6 +321,7 @@ final class AppStore: ObservableObject {
 
     func syncNow(forceFullPull: Bool = false, silent: Bool = true) async {
         let token = prefs.authToken
+        let gen = authSessionGeneration
         guard isLoggedIn, !token.isEmpty else { return }
         if isSyncing {
             pendingAutoSync = true
@@ -300,6 +348,7 @@ final class AppStore: ObservableObject {
             let prevLedgerIds = Set(ledgers.map { $0.id })
 
             let res = try await api.sync(token: token, lastSyncAt: sinceForPull, changes: localChanges)
+            guard gen == authSessionGeneration else { return }
             guard res.ok else {
                 if !silent { showToast(res.error ?? "同步失败", isError: true, durationSec: 1.6) }
                 isSyncing = false
@@ -332,6 +381,7 @@ final class AppStore: ObservableObject {
 
             if hasNewLedger && sinceForPull > 0 {
                 let fullRes = try await api.sync(token: token, lastSyncAt: 0, changes: SyncPayload())
+                guard gen == authSessionGeneration else { return }
                 if let fullChanges = fullRes.changes {
                     db.applyRemoteChanges(fullChanges)
                 }
@@ -346,9 +396,11 @@ final class AppStore: ObservableObject {
             reloadSnapshot()
             if !silent { showToast("已同步云端最新数据") }
         } catch {
+            guard gen == authSessionGeneration else { return }
             if !silent { showToast(error.localizedDescription, isError: true, durationSec: 1.8) }
         }
 
+        guard gen == authSessionGeneration else { return }
         isSyncing = false
         if pendingAutoSync {
             let nextFull = pendingForceFullPull
@@ -407,11 +459,14 @@ final class AppStore: ObservableObject {
         let now = Date.nowMs
         let isEdit = !session.id.isEmpty
         let prev = isEdit ? snapshot.countingSessions.first(where: { $0.id == session.id }) : nil
+        let ownerUid = (prev?.userId.isEmpty == false ? prev!.userId : (session.userId.isEmpty ? uid : session.userId))
         let finalRow = CountingSession(
             id: isEdit ? session.id : LuminaFormat.genId("cnt"),
-            userId: uid,
+            userId: ownerUid,
             title: session.title.trimmingCharacters(in: .whitespaces).isEmpty ? "轻松计数" : session.title.trimmingCharacters(in: .whitespaces),
             sessionDate: session.sessionDate.isEmpty ? LuminaFormat.todayYmd() : session.sessionDate,
+            mode: CountingMode.from(session.mode).rawValue,
+            costPerPersonCents: max(0, session.costPerPersonCents),
             status: session.status == "FINISHED" ? "FINISHED" : "ACTIVE",
             participantsJson: session.participantsJson,
             presetsJson: session.presetsJson,
@@ -420,7 +475,7 @@ final class AppStore: ObservableObject {
             updatedAt: now,
             deletedAt: nil
         )
-        db.upsert(table: .countingSessions, id: finalRow.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: finalRow)
+        db.upsert(table: .countingSessions, id: finalRow.id, scopeId: ownerUid, updatedAt: now, deletedAt: nil, value: finalRow)
         reloadSnapshot()
         if !silent {
             showToast(isEdit ? "计数场次已更新" : "已新建计数场次")
@@ -437,6 +492,62 @@ final class AppStore: ObservableObject {
         db.upsert(table: .countingSessions, id: id, scopeId: prev.userId, updatedAt: now, deletedAt: now, value: deleted)
         reloadSnapshot()
         showToast("已删除计数场次")
+        triggerBackgroundSync()
+    }
+
+    // MARK: - 轻松计数自定义模板 CRUD（多端云同步）
+
+    func saveCountingTemplate(_ tpl: CountingTemplate) {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        let isEdit = !tpl.id.isEmpty
+        let prev = isEdit ? snapshot.countingTemplates.first(where: { $0.id == tpl.id }) : nil
+        let finalRow = CountingTemplate(
+            id: isEdit ? tpl.id : LuminaFormat.genId("ctpl"),
+            userId: uid,
+            name: tpl.name.trimmingCharacters(in: .whitespaces).isEmpty ? "自定义模板" : tpl.name.trimmingCharacters(in: .whitespaces),
+            mode: CountingMode.from(tpl.mode).rawValue,
+            defaultPeople: max(1, min(20, tpl.defaultPeople)),
+            costPerPersonCents: max(0, tpl.costPerPersonCents),
+            itemsJson: tpl.itemsJson,
+            sortOrder: prev?.sortOrder ?? (tpl.sortOrder > 0 ? tpl.sortOrder : snapshot.countingTemplates.count + 1),
+            createdAt: prev?.createdAt ?? now,
+            updatedAt: now,
+            deletedAt: nil
+        )
+        db.upsert(table: .countingTemplates, id: finalRow.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: finalRow)
+        reloadSnapshot()
+        showToast(isEdit ? "模板已更新并同步云端" : "已新增自定义模板")
+        triggerBackgroundSync()
+    }
+
+    func deleteCountingTemplate(_ id: String) {
+        guard let uid = currentUser?.id,
+              let prev = snapshot.countingTemplates.first(where: { $0.id == id }) else { return }
+        let now = Date.nowMs
+        var deleted = prev
+        deleted.userId = uid
+        deleted.deletedAt = now
+        deleted.updatedAt = now
+        db.upsert(table: .countingTemplates, id: id, scopeId: uid, updatedAt: now, deletedAt: now, value: deleted)
+        reloadSnapshot()
+        showToast("已删除模板")
+        triggerBackgroundSync()
+    }
+
+    func resetBuiltInCountingTemplates() {
+        guard let uid = currentUser?.id else { return }
+        let now = Date.nowMs
+        for def in CountingTemplate.builtInDefaults {
+            var restored = def
+            restored.userId = uid
+            restored.createdAt = now
+            restored.updatedAt = now
+            restored.deletedAt = nil
+            db.upsert(table: .countingTemplates, id: restored.id, scopeId: uid, updatedAt: now, deletedAt: nil, value: restored)
+        }
+        reloadSnapshot()
+        showToast("已恢复全部内置模板")
         triggerBackgroundSync()
     }
 
@@ -1644,9 +1755,11 @@ final class AppStore: ObservableObject {
     // MARK: - Friends & Multi-Ledgers
 
     func refreshFriends() async {
-        guard isLoggedIn else { return }
+        guard isLoggedIn, !prefs.authToken.isEmpty else { return }
+        let gen = authSessionGeneration
         do {
             let res = try await api.getFriends(token: prefs.authToken)
+            guard gen == authSessionGeneration else { return }
             friendsState = FriendsState(
                 friends: res.friends ?? [],
                 incoming: res.incoming ?? [],
